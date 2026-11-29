@@ -1,3 +1,4 @@
+import math
 from pathlib import Path
 import re
 
@@ -29,10 +30,23 @@ CONF_FIFO_THRESHOLD = "fifo_threshold"
 CONF_ACQUISITION_MODE = "acquisition_mode"
 CONF_USE_INTERRUPT = "use_interrupt"
 CONF_FRAME_LOG_INTERVAL = "frame_log_interval"
+CONF_SAMPLE_RATE_HZ = "sample_rate_hz"
+CONF_CHIRP_SLOPE_HZ_S = "chirp_slope_hz_s"
+CONF_MIN_RANGE_M = "min_range_m"
+CONF_MAX_RANGE_M = "max_range_m"
+CONF_MOTION_THRESHOLD = "motion_threshold"
+CONF_PRESENCE_TIMEOUT = "presence_timeout"
 
 FIFO_ADDRESS = 0x60
 FIFO_SAMPLES = 8192 * 2
 REGISTER_WRITE_FLAG = 1 << 24
+RANGE_PROCESSING_KEYS = (
+    CONF_SAMPLE_RATE_HZ,
+    CONF_CHIRP_SLOPE_HZ_S,
+    CONF_MIN_RANGE_M,
+    CONF_MAX_RANGE_M,
+    CONF_MOTION_THRESHOLD,
+)
 GEOMETRY_KEYS = (
     CONF_NUM_SAMPLES_PER_CHIRP,
     CONF_NUM_CHIRPS_PER_FRAME,
@@ -42,6 +56,8 @@ GEOMETRY_KEYS = (
     CONF_USE_INTERRUPT,
     CONF_TIMEOUT,
     CONF_FRAME_LOG_INTERVAL,
+    *RANGE_PROCESSING_KEYS,
+    CONF_PRESENCE_TIMEOUT,
 )
 
 bgt60tr13c_ns = cg.esphome_ns.namespace(DOMAIN)
@@ -135,6 +151,56 @@ def _validate_acquisition(config: ConfigType) -> ConfigType:
                 "configurator output that produced the registers",
                 path=[key],
             )
+    has_range_processing = any(
+        key in config for key in (*RANGE_PROCESSING_KEYS, CONF_PRESENCE_TIMEOUT)
+    )
+    if has_range_processing:
+        for key in RANGE_PROCESSING_KEYS:
+            if key not in config:
+                raise cv.Invalid(
+                    f"'{key}' is required with range processing; provide the "
+                    "radar profile's measured geometry and motion threshold",
+                    path=[key],
+                )
+        if config[CONF_NUM_SAMPLES_PER_CHIRP] < 4 or (
+            config[CONF_NUM_SAMPLES_PER_CHIRP]
+            & (config[CONF_NUM_SAMPLES_PER_CHIRP] - 1)
+        ):
+            raise cv.Invalid(
+                "Range processing requires a power-of-two 'num_samples_per_chirp' from 4 to 1024",
+                path=[CONF_NUM_SAMPLES_PER_CHIRP],
+            )
+        if config[CONF_NUM_CHIRPS_PER_FRAME] < 2:
+            raise cv.Invalid(
+                "Range processing requires at least two chirps per frame",
+                path=[CONF_NUM_CHIRPS_PER_FRAME],
+            )
+        if config[CONF_NUM_RX_ANTENNAS] != 1:
+            raise cv.Invalid(
+                "Range processing currently requires one active RX antenna",
+                path=[CONF_NUM_RX_ANTENNAS],
+            )
+        bin_spacing_m = (
+            299792458.0
+            * config[CONF_SAMPLE_RATE_HZ]
+            / (2.0 * config[CONF_CHIRP_SLOPE_HZ_S] * config[CONF_NUM_SAMPLES_PER_CHIRP])
+        )
+        last_bin = config[CONF_NUM_SAMPLES_PER_CHIRP] // 2 - 1
+        if (
+            not math.isfinite(bin_spacing_m)
+            or bin_spacing_m <= 0
+            or config[CONF_MIN_RANGE_M] >= config[CONF_MAX_RANGE_M]
+            or config[CONF_MAX_RANGE_M] > last_bin * bin_spacing_m
+            or math.ceil(config[CONF_MIN_RANGE_M] / bin_spacing_m) > last_bin
+            or max(1, math.ceil(config[CONF_MIN_RANGE_M] / bin_spacing_m))
+            > math.floor(config[CONF_MAX_RANGE_M] / bin_spacing_m)
+        ):
+            raise cv.Invalid(
+                "Range limits must include at least one non-DC FFT bin below the profile's Nyquist range"
+            )
+        config.setdefault(
+            CONF_PRESENCE_TIMEOUT, cv.positive_time_period_milliseconds("5s")
+        )
     frame_samples = (
         config[CONF_NUM_SAMPLES_PER_CHIRP]
         * config[CONF_NUM_CHIRPS_PER_FRAME]
@@ -179,6 +245,18 @@ def _validate_acquisition(config: ConfigType) -> ConfigType:
     return config
 
 
+def require_range_processing(parent: ConfigType) -> None:
+    if CONF_REGISTERS not in parent:
+        raise cv.Invalid(
+            "Range processing requires a register-based radar acquisition profile"
+        )
+    missing = [key for key in RANGE_PROCESSING_KEYS if key not in parent]
+    if missing:
+        raise cv.Invalid(
+            "Range processing requires profile values: " + ", ".join(missing)
+        )
+
+
 CONFIG_SCHEMA = cv.All(
     cv.Schema(
         {
@@ -198,6 +276,12 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_USE_INTERRUPT): cv.boolean,
             cv.Optional(CONF_TIMEOUT): cv.positive_time_period_milliseconds,
             cv.Optional(CONF_FRAME_LOG_INTERVAL): cv.uint32_t,
+            cv.Optional(CONF_SAMPLE_RATE_HZ): cv.positive_float,
+            cv.Optional(CONF_CHIRP_SLOPE_HZ_S): cv.positive_float,
+            cv.Optional(CONF_MIN_RANGE_M): cv.positive_float,
+            cv.Optional(CONF_MAX_RANGE_M): cv.positive_float,
+            cv.Optional(CONF_MOTION_THRESHOLD): cv.positive_float,
+            cv.Optional(CONF_PRESENCE_TIMEOUT): cv.positive_time_period_milliseconds,
         }
     )
     .extend(cv.polling_component_schema("2s"))
@@ -234,3 +318,14 @@ async def to_code(config: ConfigType) -> None:
     cg.add(var.set_use_interrupt(config[CONF_USE_INTERRUPT]))
     cg.add(var.set_frame_timeout(config[CONF_TIMEOUT]))
     cg.add(var.set_frame_log_interval(config[CONF_FRAME_LOG_INTERVAL]))
+    if CONF_SAMPLE_RATE_HZ in config:
+        cg.add(
+            var.set_range_parameters(
+                config[CONF_SAMPLE_RATE_HZ],
+                config[CONF_CHIRP_SLOPE_HZ_S],
+                config[CONF_MIN_RANGE_M],
+                config[CONF_MAX_RANGE_M],
+                config[CONF_MOTION_THRESHOLD],
+                config[CONF_PRESENCE_TIMEOUT],
+            )
+        )

@@ -5,7 +5,9 @@ fault test is pending.** Without a register list the component remains the
 diagnostic fixture below. With a user-supplied list it configures the chip,
 starts frames and reads the FIFO. Acquisition is bench-verified on the
 CY8CKIT-062S2-AI: 10 IRQ-signalled frames at 1 Hz in `triggered` mode with
-0 discards. It does not publish presence or distance.
+0 discards. Optional vendor-independent range-motion processing is implemented
+but has only synthetic test coverage; physical distance/presence behavior is
+not yet verified.
 
 ## Acquisition from a user-supplied register list
 
@@ -23,6 +25,12 @@ infineon_bgt60tr13c:
   num_samples_per_chirp: 128         # from the configurator output
   num_chirps_per_frame: 16
   num_rx_antennas: 1
+  sample_rate_hz: 2352941.0         # actual ADC rate from this profile
+  chirp_slope_hz_s: 8.0078125e12    # actual positive ramp slope
+  min_range_m: 1.0
+  max_range_m: 10.0
+  motion_threshold: 5.0             # range-bin complex delta, ADC LSB
+  presence_timeout: 5s
   fifo_threshold: 2048               # samples; default = one frame
   acquisition_mode: triggered        # or continuous
   use_interrupt: true                # false: IRQ pin level + FSTAT polling
@@ -33,6 +41,12 @@ sensor:
     frame_rate: {name: Radar frame rate}
     signal_rms: {name: Radar signal RMS}
     motion_rms: {name: Radar motion RMS}
+    distance: {name: Radar target distance}
+    range_motion: {name: Radar range motion}
+binary_sensor:
+  - platform: infineon_bgt60tr13c
+    infineon_bgt60tr13c_id: radar
+    presence: {name: Radar motion presence}
 ```
 
 `registers_file` is read at codegen time. It accepts a C initializer (only the
@@ -43,6 +57,26 @@ be an even sample count smaller than the 16384-sample FIFO, because FSTAT
 reports a full FIFO as an error. Continuous frames must be smaller than half the FIFO
 (fewer than 8192 samples), so a backlog of one whole frame never fills it. Sensors
 require a register list; the diagnostic mode publishes nothing.
+
+## Vendor-independent range and motion outputs
+
+Optional range processing uses an in-place Hann-windowed radix-2 FFT on each
+chirp from RX1, then compares each complex range bin between successive chirps.
+The strongest bin whose RMS complex change exceeds `motion_threshold` publishes
+`distance`; `range_motion` publishes that change in ADC LSB. `presence` remains
+on for `presence_timeout` after the last detected motion. Range is estimated as
+`c * bin * sample_rate_hz / (2 * chirp_slope_hz_s * samples_per_chirp)`.
+
+Enable these outputs only with profile-derived sample rate and positive chirp
+slope, a power-of-two sample count, at least two chirps and one active RX
+antenna. `min_range_m` and `max_range_m` select non-DC FFT bins; the threshold
+must be tuned against the actual installation. This is original, vendor-free
+signal processing and does not use Infineon's closed-source presence library.
+It detects inter-chirp motion, not stationary occupancy or micro-motion; it is
+not CFAR, multi-target tracking or calibrated metrology. The binary sensor is a
+motion-latched occupancy proxy and must not be interpreted as verified human
+presence. Synthetic tests cover FFT bin selection and static-clutter rejection;
+physical range, false-positive and timeout behavior remain hardware gates.
 
 Sequence, mirroring the Apache driver's `xensiv_bgt60trxx_config()`/
 `start_frame()`: hardware reset, CHIP_ID check, MAIN software reset, writes in
@@ -209,15 +243,17 @@ At 1 MHz, the theoretical ceiling is 125000 wire bytes/s; a capped burst takes
 3.104 ms on wire, excluding status reads, CS gaps and software overhead.
 Actual throughput must be measured. Choose frame cadence/burst scheduling only
 after measuring it, with a bounded per-loop budget and overflow headroom.
-This step found no FFT implementation in existing portable ESPHome components.
-FFT/clutter/motion processing is deferred with the profile, rather than creating
-a physically uncalibrated distance placeholder.
+The component now includes a small vendor-independent FFT motion estimator
+instead of deriving distance from an unverified profile or importing a
+proprietary presence library. It remains optional, profile-dependent and
+physically unverified; no range is published until a configured motion bin is
+detected.
 
 ## Validation and parent bench gates
 
 The standalone native tests are under `ifx/tests/bgt60tr13c`, outside the
 standard GoogleTest component discovery tree. Fork Linux CI builds and runs
-all three. `protocol_test.cpp` uses a mock transport, base-board identity bytes and the separately extracted
+all four. `protocol_test.cpp` uses a mock transport, base-board identity bytes and the separately extracted
 vendor LFSR/packet oracle, never room data or simulated hardware evidence.
 `spi_delegate_test.cpp` compiles the **actual** `spi_zephyr.cpp` and `spi.h`,
 with test-only core/Zephyr interface stubs and scripted controller return codes.
@@ -228,6 +264,10 @@ a register-model fake chip: triggered and back-to-back continuous frames, split
 read budgets, early IRQs, timeouts, mid-frame FIFO read errors, and runtime
 restart failures escalating after 5 attempts. These are host regressions, not
 real-controller or FIFO hardware evidence.
+`range_processing_test.cpp` uses synthetic two-tone frames to verify static
+clutter rejection, a moving target's range bin, chunk boundaries, invalid
+geometry and incomplete-frame rejection. It does not substitute for a physical
+target test.
 Build with a C++20 compiler using CMake/CTest:
 
 ```powershell
@@ -288,9 +328,10 @@ The parent/bench owner must reserve the kit according to
 5. Then disable LFSR, verify ADC sample/chirp/RX layout and measured throughput.
    Deliberately cause incomplete FIFO and overflow; require discard/reset and
    correctly aligned recovery. No huge raw-frame logging.
-6. Only after those gates, add separate open-source processing with synthetic
-   range/motion/clutter tests, and physical calibrated target/presence tests.
-   Neither physical presence nor distance is verified by this increment.
+6. With the optional range processor, validate calibrated targets at multiple
+   distances, moving and stationary scenes, false positives and presence
+   timeout. Neither physical presence nor distance is verified by this
+   increment.
 7. Restore/verify the known-good core with three fresh heartbeats without
    erasing settings; release the reservation. Production device is unchanged
    by the driver author.

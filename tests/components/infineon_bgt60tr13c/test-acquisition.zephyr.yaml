@@ -69,6 +69,14 @@ infineon_bgt60tr13c:
   num_samples_per_chirp: 128
   num_chirps_per_frame: 16
   num_rx_antennas: 1
+  # Synthetic compile-fixture geometry only; the placeholder register list below
+  # does not configure a functioning radar profile.
+  sample_rate_hz: 2352941
+  chirp_slope_hz_s: 8.0078125e12
+  min_range_m: 1.0
+  max_range_m: 10.0
+  motion_threshold: 5.0
+  presence_timeout: 5s
   fifo_threshold: 2048
   acquisition_mode: triggered
   use_interrupt: true
@@ -84,3 +92,13 @@ sensor:
       name: Radar signal RMS
     motion_rms:
       name: Radar motion RMS
+    distance:
+      name: Radar target distance
+    range_motion:
+      name: Radar range motion
+
+binary_sensor:
+  - platform: infineon_bgt60tr13c
+    infineon_bgt60tr13c_id: radar
+    presence:
+      name: Radar motion presence

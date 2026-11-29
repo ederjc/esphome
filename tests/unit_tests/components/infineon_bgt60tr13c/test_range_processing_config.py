@@ -1,0 +1,84 @@
+import copy
+
+import pytest
+
+from esphome.components.infineon_bgt60tr13c import (
+    CONF_CHIRP_SLOPE_HZ_S,
+    CONF_MAX_RANGE_M,
+    CONF_MIN_RANGE_M,
+    CONF_MOTION_THRESHOLD,
+    CONF_NUM_CHIRPS_PER_FRAME,
+    CONF_NUM_RX_ANTENNAS,
+    CONF_NUM_SAMPLES_PER_CHIRP,
+    CONF_PRESENCE_TIMEOUT,
+    CONF_REGISTERS,
+    CONF_SAMPLE_RATE_HZ,
+    _validate_acquisition,
+)
+import esphome.config_validation as cv
+
+
+@pytest.fixture
+def acquisition_config() -> dict:
+    return {
+        CONF_REGISTERS: [0x19000000],
+        CONF_NUM_SAMPLES_PER_CHIRP: 128,
+        CONF_NUM_CHIRPS_PER_FRAME: 16,
+        CONF_NUM_RX_ANTENNAS: 1,
+        CONF_SAMPLE_RATE_HZ: 2352941.0,
+        CONF_CHIRP_SLOPE_HZ_S: 8.0078125e12,
+        CONF_MIN_RANGE_M: 1.0,
+        CONF_MAX_RANGE_M: 10.0,
+        CONF_MOTION_THRESHOLD: 5.0,
+    }
+
+
+def test_range_processing_requires_complete_profile_geometry(
+    acquisition_config: dict,
+) -> None:
+    for key in (
+        CONF_SAMPLE_RATE_HZ,
+        CONF_CHIRP_SLOPE_HZ_S,
+        CONF_MIN_RANGE_M,
+        CONF_MAX_RANGE_M,
+        CONF_MOTION_THRESHOLD,
+    ):
+        config = copy.deepcopy(acquisition_config)
+        del config[key]
+        with pytest.raises(cv.Invalid, match=key):
+            _validate_acquisition(config)
+
+
+def test_range_processing_sets_safe_presence_timeout(
+    acquisition_config: dict,
+) -> None:
+    config = _validate_acquisition(copy.deepcopy(acquisition_config))
+    assert CONF_PRESENCE_TIMEOUT in config
+
+
+def test_range_processing_rejects_limits_without_an_fft_bin(
+    acquisition_config: dict,
+) -> None:
+    config = copy.deepcopy(acquisition_config)
+    config[CONF_MIN_RANGE_M] = 0.1
+    config[CONF_MAX_RANGE_M] = 0.2
+    with pytest.raises(cv.Invalid, match="at least one non-DC FFT bin"):
+        _validate_acquisition(config)
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "message"),
+    [
+        (CONF_NUM_SAMPLES_PER_CHIRP, 127, "power-of-two"),
+        (CONF_NUM_CHIRPS_PER_FRAME, 1, "at least two chirps"),
+        (CONF_NUM_RX_ANTENNAS, 2, "one active RX antenna"),
+        (CONF_MAX_RANGE_M, 30.0, "Nyquist range"),
+    ],
+)
+def test_range_processing_rejects_unsupported_geometry(
+    acquisition_config: dict, key: str, value: float, message: str
+) -> None:
+    config = copy.deepcopy(acquisition_config)
+    config[key] = value
+    with pytest.raises(cv.Invalid, match=message):
+        _validate_acquisition(config)
