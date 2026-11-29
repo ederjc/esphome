@@ -77,8 +77,8 @@ explicit capture error.
 
 Plain PCM audio and MicrophoneSource selection/gain conversion now work without
 ESP-IDF libraries on Zephyr. Codec requests fail explicitly; the ESP32 codec and
-conversion paths remain unchanged. `sound_level` portability is a separate,
-unstaged, unverified work item; it is not enabled by this fixture.
+conversion paths remain unchanged. This stereo fixture does not enable
+`sound_level`; the separate sound-level fixture is described below.
 
 ## Deliverables and evidence
 
@@ -191,9 +191,9 @@ audio. Acceptance is limited to PCM shape, two active slots, stopped-callback
 silence and resumed delivery. Synthetic driver tests prove software behavior
 with injected data, not physical FIFO order or absence of stale hardware data.
 
-On A1, the PDM.3 HEX above passed three fresh stereo runs and three sound-level
-runs. Stereo delivery was approximately 15.6 kframes/s, both logical channels
-had nonzero samples, capture resumed after each restart, and the fixture
+On A1, the stereo and separate sound-level firmware fixtures each passed three
+fresh runs with PDM.3. Stereo delivery was approximately 15.6 kframes/s, both
+logical channels had nonzero samples, capture resumed after each restart, and the fixture
 reported zero callbacks during STOP. The credential-free core image was
 restored and emitted fresh heartbeats. No room audio was saved, transmitted, or
 published. Separate physical cover/tap runs mapped U4 to PDM channel 1/right
