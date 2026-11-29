@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 namespace esphome::infineon_bgt60tr13c {
 
@@ -18,16 +19,28 @@ struct RangeDetection {
 
 /// Vendor-independent range-bin motion estimator for one RX channel.
 class RangeProcessor {
+ private:
+  template<size_t Samples> friend class RangeProcessorStorage;
+
+  RangeProcessor(std::span<float> input, std::span<float> real, std::span<float> imag, std::span<float> window,
+                 std::span<float> previous_real, std::span<float> previous_imag, std::span<float> motion_power)
+      : input_(input),
+        real_(real),
+        imag_(imag),
+        window_(window),
+        previous_real_(previous_real),
+        previous_imag_(previous_imag),
+        motion_power_(motion_power) {}
+
  public:
-  bool configure(uint16_t samples_per_chirp, uint16_t chirps, uint8_t rx, float sample_rate_hz,
-                 float chirp_slope_hz_s, float min_range_m, float max_range_m, float motion_threshold) {
+  bool configure(uint16_t samples_per_chirp, uint16_t chirps, uint8_t rx, float sample_rate_hz, float chirp_slope_hz_s,
+                 float min_range_m, float max_range_m, float motion_threshold) {
     this->enabled_ = false;
-    if (samples_per_chirp < 4 || samples_per_chirp > MAX_SAMPLES_PER_CHIRP ||
+    if (samples_per_chirp < 4 || samples_per_chirp != this->input_.size() ||
         (samples_per_chirp & (samples_per_chirp - 1)) != 0 || chirps < 2 || chirps > 4096 || rx != 1 ||
         !std::isfinite(sample_rate_hz) || sample_rate_hz <= 0.0f || !std::isfinite(chirp_slope_hz_s) ||
-        chirp_slope_hz_s <= 0.0f || !std::isfinite(min_range_m) || min_range_m <= 0.0f ||
-        !std::isfinite(max_range_m) || max_range_m <= min_range_m || !std::isfinite(motion_threshold) ||
-        motion_threshold <= 0.0f)
+        chirp_slope_hz_s <= 0.0f || !std::isfinite(min_range_m) || min_range_m <= 0.0f || !std::isfinite(max_range_m) ||
+        max_range_m <= min_range_m || !std::isfinite(motion_threshold) || motion_threshold <= 0.0f)
       return false;
 
     this->samples_per_chirp_ = samples_per_chirp;
@@ -119,7 +132,7 @@ class RangeProcessor {
   bool enabled() const { return this->enabled_; }
   const RangeDetection &detection() const { return this->detection_; }
 
- protected:
+ private:
   void process_chirp_() {
     float mean = 0.0f;
     for (size_t i = 0; i < this->samples_per_chirp_; i++)
@@ -184,13 +197,13 @@ class RangeProcessor {
     }
   }
 
-  std::array<float, MAX_SAMPLES_PER_CHIRP> input_{};
-  std::array<float, MAX_SAMPLES_PER_CHIRP> real_{};
-  std::array<float, MAX_SAMPLES_PER_CHIRP> imag_{};
-  std::array<float, MAX_SAMPLES_PER_CHIRP / 2> previous_real_{};
-  std::array<float, MAX_SAMPLES_PER_CHIRP / 2> previous_imag_{};
-  std::array<float, MAX_SAMPLES_PER_CHIRP / 2> motion_power_{};
-  std::array<float, MAX_SAMPLES_PER_CHIRP> window_{};
+  std::span<float> input_;
+  std::span<float> real_;
+  std::span<float> imag_;
+  std::span<float> window_;
+  std::span<float> previous_real_;
+  std::span<float> previous_imag_;
+  std::span<float> motion_power_;
   RangeDetection detection_;
   float bin_spacing_m_{0.0f};
   float motion_threshold_{0.0f};
@@ -204,6 +217,27 @@ class RangeProcessor {
   bool enabled_{false};
   bool has_previous_chirp_{false};
   bool invalid_frame_{false};
+};
+
+template<size_t Samples> class RangeProcessorStorage {
+ public:
+  static_assert(Samples >= 4 && Samples <= MAX_SAMPLES_PER_CHIRP && (Samples & (Samples - 1)) == 0);
+
+  RangeProcessorStorage() = default;
+  RangeProcessorStorage(const RangeProcessorStorage &) = delete;
+  RangeProcessorStorage &operator=(const RangeProcessorStorage &) = delete;
+  RangeProcessor *get() { return &this->processor_; }
+
+ private:
+  std::array<float, Samples> input_;
+  std::array<float, Samples> real_;
+  std::array<float, Samples> imag_;
+  std::array<float, Samples> window_;
+  std::array<float, Samples / 2> previous_real_;
+  std::array<float, Samples / 2> previous_imag_;
+  std::array<float, Samples / 2> motion_power_;
+  RangeProcessor processor_{this->input_,         this->real_,          this->imag_,        this->window_,
+                            this->previous_real_, this->previous_imag_, this->motion_power_};
 };
 
 }  // namespace esphome::infineon_bgt60tr13c

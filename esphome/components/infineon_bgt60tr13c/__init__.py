@@ -62,6 +62,7 @@ GEOMETRY_KEYS = (
 
 bgt60tr13c_ns = cg.esphome_ns.namespace(DOMAIN)
 BGT60TR13C = bgt60tr13c_ns.class_("BGT60TR13C", cg.PollingComponent, spi.SPIDevice)
+RangeProcessorStorage = bgt60tr13c_ns.class_("RangeProcessorStorage")
 AcquisitionMode = bgt60tr13c_ns.enum("AcquisitionMode", is_class=True)
 ACQUISITION_MODES = {
     "triggered": AcquisitionMode.TRIGGERED,
@@ -162,6 +163,10 @@ def _validate_acquisition(config: ConfigType) -> ConfigType:
                     "radar profile's measured geometry and motion threshold",
                     path=[key],
                 )
+            if not math.isfinite(config[key]) or config[key] <= 0:
+                raise cv.Invalid(
+                    f"'{key}' must be finite and greater than zero", path=[key]
+                )
         if config[CONF_NUM_SAMPLES_PER_CHIRP] < 4 or (
             config[CONF_NUM_SAMPLES_PER_CHIRP]
             & (config[CONF_NUM_SAMPLES_PER_CHIRP] - 1)
@@ -182,8 +187,8 @@ def _validate_acquisition(config: ConfigType) -> ConfigType:
             )
         bin_spacing_m = (
             299792458.0
-            * config[CONF_SAMPLE_RATE_HZ]
-            / (2.0 * config[CONF_CHIRP_SLOPE_HZ_S] * config[CONF_NUM_SAMPLES_PER_CHIRP])
+            / (2.0 * config[CONF_NUM_SAMPLES_PER_CHIRP])
+            * (config[CONF_SAMPLE_RATE_HZ] / config[CONF_CHIRP_SLOPE_HZ_S])
         )
         last_bin = config[CONF_NUM_SAMPLES_PER_CHIRP] // 2 - 1
         if (
@@ -319,8 +324,13 @@ async def to_code(config: ConfigType) -> None:
     cg.add(var.set_frame_timeout(config[CONF_TIMEOUT]))
     cg.add(var.set_frame_log_interval(config[CONF_FRAME_LOG_INTERVAL]))
     if CONF_SAMPLE_RATE_HZ in config:
+        storage = cg.new_Pvariable(
+            cg.unique_global_id("radar_range_storage", RangeProcessorStorage),
+            cg.TemplateArguments(config[CONF_NUM_SAMPLES_PER_CHIRP]),
+        )
         cg.add(
             var.set_range_parameters(
+                storage.get(),
                 config[CONF_SAMPLE_RATE_HZ],
                 config[CONF_CHIRP_SLOPE_HZ_S],
                 config[CONF_MIN_RANGE_M],

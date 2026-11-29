@@ -77,6 +77,9 @@ jobs:
           if [[ -d tests/unit_tests/components/infineon ]]; then
             tests+=(tests/unit_tests/components/infineon)
           fi
+          if [[ -d tests/unit_tests/components/infineon_bgt60tr13c ]]; then
+            tests+=(tests/unit_tests/components/infineon_bgt60tr13c)
+          fi
           python -m pytest -q --no-cov "${tests[@]}"
       - name: Run BMM350 C++ behavior tests
         run: python script/cpp_unit_test.py bmm350

@@ -9,6 +9,8 @@ namespace esphome::infineon_bgt60tr13c {
 
 ESPHOME_LOG_TAG(TAG, "infineon_bgt60tr13c");
 
+static constexpr uint32_t RANGE_PRESENCE_TIMEOUT_ID = 1;
+
 bool BGT60TR13C::begin() {
   this->enable();
   return this->spi_is_ready() && this->supports_transaction_status() && !this->transaction_failed();
@@ -25,6 +27,10 @@ void BGT60TR13C::fail_(Result result) {
   ESP_LOGE(TAG, "Radar protocol failed: %u (transport=1 ID=2 status=3 readback=4 incomplete=5 argument=6 timeout=7)",
            unsigned(result));
   this->acquisition_.set_failed();
+  if (this->range_motion_detected_) {
+    this->cancel_timeout(RANGE_PRESENCE_TIMEOUT_ID);
+    this->clear_range_state_();
+  }
   this->status_set_error(LOG_STR("Radar protocol failure"));
   this->mark_failed();
 }
@@ -84,10 +90,11 @@ bool BGT60TR13C::configure_() {
     this->fail_(Result::RESULT_INVALID_ARGUMENT);
     return false;
   }
-  if (this->range_processing_configured_ &&
-      !this->acquisition_.range_processor().configure(
-          this->samples_per_chirp_, this->chirps_per_frame_, this->rx_antennas_, this->sample_rate_hz_,
-          this->chirp_slope_hz_s_, this->min_range_m_, this->max_range_m_, this->motion_threshold_)) {
+  if (auto *processor = this->acquisition_.range_processor();
+      processor != nullptr && !processor->configure(this->samples_per_chirp_, this->chirps_per_frame_,
+                                                    this->rx_antennas_, this->sample_rate_hz_, this->chirp_slope_hz_s_,
+                                                    this->min_range_m_, this->max_range_m_, this->motion_threshold_)) {
+    ESP_LOGE(TAG, "Invalid range-processing geometry or thresholds");
     this->fail_(Result::RESULT_INVALID_ARGUMENT);
     return false;
   }
@@ -202,7 +209,7 @@ void BGT60TR13C::on_frame(uint32_t read_ms) {
   if (!this->readback_mismatch_)
     this->status_clear_warning();
   this->status_clear_error();
-  this->publish_range_state_(millis(), true);
+  this->publish_range_state_();
 }
 
 void BGT60TR13C::on_discard(const char *reason, Result result) {
@@ -222,7 +229,6 @@ void BGT60TR13C::update() {
     this->diagnostic_update_();
     return;
   }
-  this->publish_range_state_(millis(), false);
   if (this->acquisition_.state() == Acquisition::State::FAILED)
     return;
   const uint32_t now = millis();
@@ -246,38 +252,43 @@ void BGT60TR13C::update() {
   this->acquisition_.update();
 }
 
-void BGT60TR13C::publish_range_state_(uint32_t now, bool new_frame) {
-  if (!this->range_processing_configured_)
+void BGT60TR13C::publish_range_state_() {
+  const auto *processor = this->acquisition_.range_processor();
+  if (processor == nullptr)
     return;
 
-  if (new_frame) {
-    const auto &detection = this->acquisition_.range_processor().detection();
-    if (detection.detected) {
-      this->has_presence_event_ = true;
-      this->last_motion_ms_ = now;
-      this->last_distance_m_ = detection.distance_m;
-    }
+  const auto &detection = processor->detection();
 #ifdef USE_SENSOR
-    if (this->range_motion_sensor_ != nullptr)
-      this->range_motion_sensor_->publish_state(detection.motion_amplitude);
+  if (this->range_motion_sensor_ != nullptr)
+    this->range_motion_sensor_->publish_state(detection.motion_amplitude);
 #endif
+  if (!detection.detected) {
+    if (!this->range_motion_detected_)
+      this->clear_range_state_();
+    return;
   }
 
-  const bool present =
-      this->has_presence_event_ && (now - this->last_motion_ms_ < this->presence_timeout_ms_);
-  if (!present)
-    this->has_presence_event_ = false;
+  this->range_motion_detected_ = true;
+  this->set_timeout(RANGE_PRESENCE_TIMEOUT_ID, this->presence_timeout_ms_, [this]() { this->clear_range_state_(); });
 #ifdef USE_BINARY_SENSOR
-  if (this->presence_sensor_ != nullptr &&
-      (!this->presence_state_initialized_ || this->presence_state_ != present)) {
-    this->presence_sensor_->publish_state(present);
-    this->presence_state_ = present;
-    this->presence_state_initialized_ = true;
-  }
+  if (this->presence_sensor_ != nullptr)
+    this->presence_sensor_->publish_state(true);
 #endif
 #ifdef USE_SENSOR
-  if (new_frame && this->distance_sensor_ != nullptr)
-    this->distance_sensor_->publish_state(present ? this->last_distance_m_ : NAN);
+  if (this->distance_sensor_ != nullptr)
+    this->distance_sensor_->publish_state(detection.distance_m);
+#endif
+}
+
+void BGT60TR13C::clear_range_state_() {
+  this->range_motion_detected_ = false;
+#ifdef USE_BINARY_SENSOR
+  if (this->presence_sensor_ != nullptr)
+    this->presence_sensor_->publish_state(false);
+#endif
+#ifdef USE_SENSOR
+  if (this->distance_sensor_ != nullptr && !std::isnan(this->distance_sensor_->get_raw_state()))
+    this->distance_sensor_->publish_state(NAN);
 #endif
 }
 
@@ -321,7 +332,7 @@ void BGT60TR13C::dump_config() {
         unsigned(this->fifo_threshold_),
         this->acquisition_.config().use_interrupt ? "interrupt + FSTAT watchdog" : "IRQ pin level + FSTAT poll",
         this->acquisition_.config().first_frame_timeout_ms);
-    if (this->range_processing_configured_)
+    if (this->acquisition_.range_processor() != nullptr)
       ESP_LOGCONFIG(TAG, "  Range processing: RX1, %.0f Hz ADC, %.0f Hz/s chirp slope, %.2f-%.2f m",
                     this->sample_rate_hz_, this->chirp_slope_hz_s_, this->min_range_m_, this->max_range_m_);
     if (this->data_rate_ != spi::DATA_RATE_1MHZ)

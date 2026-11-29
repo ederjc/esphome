@@ -7,6 +7,7 @@
 #include <vector>
 
 using esphome::infineon_bgt60tr13c::RangeProcessor;
+using esphome::infineon_bgt60tr13c::RangeProcessorStorage;
 
 static constexpr size_t SAMPLES_PER_CHIRP = 128;
 static constexpr size_t CHIRPS = 16;
@@ -22,8 +23,7 @@ static std::vector<uint16_t> make_frame(bool moving_target) {
     for (size_t sample = 0; sample < SAMPLES_PER_CHIRP; sample++) {
       const float index = static_cast<float>(sample);
       const float clutter = 900.0f * std::cos(PI2 * 8.0f * index / SAMPLES_PER_CHIRP);
-      const float target =
-          40.0f * std::cos(PI2 * 20.0f * index / SAMPLES_PER_CHIRP + phase);
+      const float target = 40.0f * std::cos(PI2 * 20.0f * index / SAMPLES_PER_CHIRP + phase);
       samples.push_back(static_cast<uint16_t>(2048.0f + clutter + (moving_target ? target : 0.0f)));
     }
   }
@@ -40,7 +40,8 @@ static void add_in_chunks(RangeProcessor &processor, const std::vector<uint16_t>
 }
 
 static void test_static_reflections_do_not_report_motion() {
-  RangeProcessor processor;
+  RangeProcessorStorage<SAMPLES_PER_CHIRP> storage;
+  auto &processor = *storage.get();
   assert(processor.configure(SAMPLES_PER_CHIRP, CHIRPS, 1, SAMPLE_RATE_HZ, CHIRP_SLOPE_HZ_S, 1.0f, 10.0f, 5.0f));
   const auto samples = make_frame(false);
   add_in_chunks(processor, samples);
@@ -50,20 +51,22 @@ static void test_static_reflections_do_not_report_motion() {
 }
 
 static void test_motion_reports_expected_range_bin() {
-  RangeProcessor processor;
+  RangeProcessorStorage<SAMPLES_PER_CHIRP> storage;
+  auto &processor = *storage.get();
   assert(processor.configure(SAMPLES_PER_CHIRP, CHIRPS, 1, SAMPLE_RATE_HZ, CHIRP_SLOPE_HZ_S, 1.0f, 10.0f, 5.0f));
   const auto samples = make_frame(true);
   add_in_chunks(processor, samples);
   assert(processor.finish());
   assert(processor.detection().detected);
   assert(processor.detection().motion_amplitude > 5.0f);
-  const float expected = 20.0f * 299792458.0f * SAMPLE_RATE_HZ /
-                         (2.0f * CHIRP_SLOPE_HZ_S * static_cast<float>(SAMPLES_PER_CHIRP));
+  const float expected =
+      20.0f * 299792458.0f * SAMPLE_RATE_HZ / (2.0f * CHIRP_SLOPE_HZ_S * static_cast<float>(SAMPLES_PER_CHIRP));
   assert(std::fabs(processor.detection().distance_m - expected) < 0.01f);
 }
 
 static void test_invalid_geometry_and_incomplete_frame_are_rejected() {
-  RangeProcessor processor;
+  RangeProcessorStorage<SAMPLES_PER_CHIRP> storage;
+  auto &processor = *storage.get();
   assert(!processor.configure(127, CHIRPS, 1, SAMPLE_RATE_HZ, CHIRP_SLOPE_HZ_S, 1.0f, 10.0f, 5.0f));
   assert(!processor.configure(SAMPLES_PER_CHIRP, CHIRPS, 2, SAMPLE_RATE_HZ, CHIRP_SLOPE_HZ_S, 1.0f, 10.0f, 5.0f));
   assert(processor.configure(SAMPLES_PER_CHIRP, CHIRPS, 1, SAMPLE_RATE_HZ, CHIRP_SLOPE_HZ_S, 1.0f, 10.0f, 5.0f));

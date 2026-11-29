@@ -61,8 +61,8 @@ class Acquisition {
   Protocol &protocol() { return this->protocol_; }
   FrameStats &stats() { return this->stats_; }
   const FrameStats &stats() const { return this->stats_; }
-  RangeProcessor &range_processor() { return this->range_processor_; }
-  const RangeProcessor &range_processor() const { return this->range_processor_; }
+  void set_range_processor(RangeProcessor *processor) { this->range_processor_ = processor; }
+  RangeProcessor *range_processor() { return this->range_processor_; }
   AcquisitionConfig &config() { return this->config_; }
   const AcquisitionConfig &config() const { return this->config_; }
 
@@ -156,7 +156,8 @@ class Acquisition {
     }
     if (this->fill_words_ >= this->stats_.frame_samples() / 2) {
       this->stats_.begin();
-      this->range_processor_.begin();
+      if (this->range_processor_ != nullptr)
+        this->range_processor_->begin();
       this->remaining_ = this->stats_.frame_samples();
       this->read_started_ms_ = now;
       this->state_ = State::READING;
@@ -176,7 +177,8 @@ class Acquisition {
         return;
       }
       this->stats_.add(this->burst_.data(), count);
-      this->range_processor_.add(this->burst_.data(), count);
+      if (this->range_processor_ != nullptr)
+        this->range_processor_->add(this->burst_.data(), count);
       this->remaining_ -= count;
       if (this->remaining_ != 0 && this->host_.now_ms() - started >= READ_BUDGET_MS)
         return;
@@ -185,7 +187,7 @@ class Acquisition {
   }
 
   void finish_frame_() {
-    if (!this->stats_.finish() || !this->range_processor_.finish()) {
+    if ((this->range_processor_ != nullptr && !this->range_processor_->finish()) || !this->stats_.finish()) {
       this->discard_frame_("sample_count", Result::RESULT_INCOMPLETE);
       return;
     }
@@ -224,7 +226,7 @@ class Acquisition {
   Protocol protocol_;
   AcquisitionHost &host_;
   FrameStats stats_;
-  RangeProcessor range_processor_;
+  RangeProcessor *range_processor_{nullptr};
   AcquisitionConfig config_;
   std::array<uint16_t, MAX_BURST_SAMPLES> burst_{};
   uint32_t frames_{0};

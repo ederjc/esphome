@@ -73,6 +73,8 @@ def test_range_processing_rejects_limits_without_an_fft_bin(
         (CONF_NUM_CHIRPS_PER_FRAME, 1, "at least two chirps"),
         (CONF_NUM_RX_ANTENNAS, 2, "one active RX antenna"),
         (CONF_MAX_RANGE_M, 30.0, "Nyquist range"),
+        (CONF_CHIRP_SLOPE_HZ_S, 0.0, "finite and greater than zero"),
+        (CONF_MOTION_THRESHOLD, float("inf"), "finite and greater than zero"),
     ],
 )
 def test_range_processing_rejects_unsupported_geometry(

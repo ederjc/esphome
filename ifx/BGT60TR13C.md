@@ -20,6 +20,7 @@ in this repository.** Users supply configurator output themselves:
 
 ```yaml
 infineon_bgt60tr13c:
+  id: radar
   # ... spi_id, cs_pin, reset_pin, irq_pin as for the diagnostic
   registers_file: radar_settings.h   # or `registers:` with a list of words
   num_samples_per_chirp: 128         # from the configurator output
@@ -63,8 +64,10 @@ require a register list; the diagnostic mode publishes nothing.
 Optional range processing uses an in-place Hann-windowed radix-2 FFT on each
 chirp from RX1, then compares each complex range bin between successive chirps.
 The strongest bin whose RMS complex change exceeds `motion_threshold` publishes
-`distance`; `range_motion` publishes that change in ADC LSB. `presence` remains
-on for `presence_timeout` after the last detected motion. Range is estimated as
+`distance`; `range_motion` publishes that change in ADC LSB. `presence` stays
+on and `distance` retains its last reading for `presence_timeout` after the last
+detected motion. At expiry `presence` turns off and `distance` is unavailable.
+Range is estimated as
 `c * bin * sample_rate_hz / (2 * chirp_slope_hz_s * samples_per_chirp)`.
 
 Enable these outputs only with profile-derived sample rate and positive chirp
