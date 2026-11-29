@@ -72,9 +72,11 @@ Range is estimated as
 
 Enable these outputs only with profile-derived sample rate and positive chirp
 slope, a power-of-two sample count, at least two chirps and one active RX
-antenna. `min_range_m` and `max_range_m` select non-DC FFT bins; the threshold
-must be tuned against the actual installation. This is original, vendor-free
-signal processing and does not use Infineon's closed-source presence library.
+antenna. `min_range_m` and `max_range_m` select FFT bin centers inclusively.
+The window must include a bin and must not extend past Nyquist; the DC and
+Nyquist bins are excluded. The threshold must be tuned against the actual
+installation. This is original signal processing and does not use Infineon's
+closed-source presence library.
 It detects inter-chirp motion, not stationary occupancy or micro-motion; it is
 not CFAR, multi-target tracking or calibrated metrology. The binary sensor is a
 motion-latched occupancy proxy and must not be interpreted as verified human

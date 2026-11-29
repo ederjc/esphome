@@ -91,9 +91,9 @@ bool BGT60TR13C::configure_() {
     return false;
   }
   if (auto *processor = this->acquisition_.range_processor();
-      processor != nullptr && !processor->configure(this->samples_per_chirp_, this->chirps_per_frame_,
-                                                    this->rx_antennas_, this->sample_rate_hz_, this->chirp_slope_hz_s_,
-                                                    this->min_range_m_, this->max_range_m_, this->motion_threshold_)) {
+      processor != nullptr &&
+      !processor->configure(this->samples_per_chirp_, this->chirps_per_frame_, this->rx_antennas_, this->bin_spacing_m_,
+                            this->min_bin_, this->max_bin_, this->motion_threshold_)) {
     ESP_LOGE(TAG, "Invalid range-processing geometry or thresholds");
     this->fail_(Result::RESULT_INVALID_ARGUMENT);
     return false;

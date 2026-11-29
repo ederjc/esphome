@@ -33,32 +33,20 @@ class RangeProcessor {
         motion_power_(motion_power) {}
 
  public:
-  bool configure(uint16_t samples_per_chirp, uint16_t chirps, uint8_t rx, float sample_rate_hz, float chirp_slope_hz_s,
-                 float min_range_m, float max_range_m, float motion_threshold) {
+  bool configure(uint16_t samples_per_chirp, uint16_t chirps, uint8_t rx, float bin_spacing_m, uint16_t min_bin,
+                 uint16_t max_bin, float motion_threshold) {
     this->enabled_ = false;
     if (samples_per_chirp < 4 || samples_per_chirp != this->input_.size() ||
         (samples_per_chirp & (samples_per_chirp - 1)) != 0 || chirps < 2 || chirps > 4096 || rx != 1 ||
-        !std::isfinite(sample_rate_hz) || sample_rate_hz <= 0.0f || !std::isfinite(chirp_slope_hz_s) ||
-        chirp_slope_hz_s <= 0.0f || !std::isfinite(min_range_m) || min_range_m <= 0.0f || !std::isfinite(max_range_m) ||
-        max_range_m <= min_range_m || !std::isfinite(motion_threshold) || motion_threshold <= 0.0f)
+        !std::isfinite(bin_spacing_m) || bin_spacing_m <= 0.0f || min_bin == 0 || min_bin > max_bin ||
+        max_bin >= this->motion_power_.size() || !std::isfinite(motion_threshold) || motion_threshold <= 0.0f)
       return false;
 
     this->samples_per_chirp_ = samples_per_chirp;
     this->chirps_ = chirps;
-    this->bin_spacing_m_ =
-        299792458.0f * sample_rate_hz / (2.0f * chirp_slope_hz_s * static_cast<float>(samples_per_chirp));
-    if (!std::isfinite(this->bin_spacing_m_) || this->bin_spacing_m_ <= 0.0f)
-      return false;
-    const size_t last_bin = samples_per_chirp / 2 - 1;
-    const float min_bin = std::ceil(min_range_m / this->bin_spacing_m_);
-    const float max_bin = std::floor(max_range_m / this->bin_spacing_m_);
-    if (!std::isfinite(min_bin) || !std::isfinite(max_bin) || min_bin > static_cast<float>(last_bin))
-      return false;
-    this->min_bin_ = std::max<size_t>(1, static_cast<size_t>(min_bin));
-    this->max_bin_ = max_bin >= static_cast<float>(last_bin) ? last_bin : static_cast<size_t>(max_bin);
-    if (this->min_bin_ > this->max_bin_)
-      return false;
-
+    this->bin_spacing_m_ = bin_spacing_m;
+    this->min_bin_ = min_bin;
+    this->max_bin_ = max_bin;
     this->motion_threshold_ = motion_threshold;
     this->window_sum_ = 0.0f;
     for (size_t i = 0; i < samples_per_chirp; i++) {

@@ -1,4 +1,5 @@
 import copy
+import math
 
 import pytest
 
@@ -13,6 +14,7 @@ from esphome.components.infineon_bgt60tr13c import (
     CONF_PRESENCE_TIMEOUT,
     CONF_REGISTERS,
     CONF_SAMPLE_RATE_HZ,
+    _range_bins,
     _validate_acquisition,
 )
 import esphome.config_validation as cv
@@ -66,6 +68,30 @@ def test_range_processing_rejects_limits_without_an_fft_bin(
         _validate_acquisition(config)
 
 
+def test_range_processing_includes_a_bin_at_an_exact_window_edge(
+    acquisition_config: dict,
+) -> None:
+    config = copy.deepcopy(acquisition_config)
+    config[CONF_CHIRP_SLOPE_HZ_S] = 40887251048731.086
+    config[CONF_MIN_RANGE_M] = 1.50
+    config[CONF_MAX_RANGE_M] = 1.55
+    _, first, last = _range_bins(_validate_acquisition(config))
+    assert (first, last) == (23, 23)
+
+    config[CONF_MAX_RANGE_M] = math.nextafter(1.55, 0)
+    with pytest.raises(cv.Invalid, match="at least one non-DC FFT bin"):
+        _validate_acquisition(config)
+
+
+def test_range_processing_allows_window_above_last_bin_below_nyquist(
+    acquisition_config: dict,
+) -> None:
+    config = copy.deepcopy(acquisition_config)
+    config[CONF_MAX_RANGE_M] = 22.0
+    _, first, last = _range_bins(_validate_acquisition(config))
+    assert (first, last) == (3, 63)
+
+
 @pytest.mark.parametrize(
     ("key", "value", "message"),
     [
@@ -75,6 +101,7 @@ def test_range_processing_rejects_limits_without_an_fft_bin(
         (CONF_MAX_RANGE_M, 30.0, "Nyquist range"),
         (CONF_CHIRP_SLOPE_HZ_S, 0.0, "finite and greater than zero"),
         (CONF_MOTION_THRESHOLD, float("inf"), "finite and greater than zero"),
+        (CONF_MOTION_THRESHOLD, 1e-100, "positive normal 32-bit float"),
     ],
 )
 def test_range_processing_rejects_unsupported_geometry(

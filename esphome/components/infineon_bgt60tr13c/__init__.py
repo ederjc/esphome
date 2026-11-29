@@ -1,3 +1,4 @@
+from bisect import bisect_left, bisect_right
 import math
 from pathlib import Path
 import re
@@ -40,6 +41,8 @@ CONF_PRESENCE_TIMEOUT = "presence_timeout"
 FIFO_ADDRESS = 0x60
 FIFO_SAMPLES = 8192 * 2
 REGISTER_WRITE_FLAG = 1 << 24
+FLOAT32_MIN_NORMAL = float.fromhex("0x1p-126")
+FLOAT32_MAX = float.fromhex("0x1.fffffep127")
 RANGE_PROCESSING_KEYS = (
     CONF_SAMPLE_RATE_HZ,
     CONF_CHIRP_SLOPE_HZ_S,
@@ -131,6 +134,33 @@ def validate_register_list(value: list[int]) -> list[int]:
     return [validate_register_word(word) for word in value]
 
 
+def _range_bins(config: ConfigType) -> tuple[float, int, int]:
+    samples = config[CONF_NUM_SAMPLES_PER_CHIRP]
+    spacing = (
+        299792458.0
+        / (2.0 * samples)
+        * (config[CONF_SAMPLE_RATE_HZ] / config[CONF_CHIRP_SLOPE_HZ_S])
+    )
+    nyquist_bin = samples // 2
+    nyquist_range = nyquist_bin * spacing
+    if spacing >= FLOAT32_MIN_NORMAL and nyquist_range <= FLOAT32_MAX:
+        minimum = config[CONF_MIN_RANGE_M]
+        maximum = config[CONF_MAX_RANGE_M]
+        if minimum < maximum <= nyquist_range:
+            bins = range(1, nyquist_bin)
+
+            def distance(index: int) -> float:
+                return index * spacing
+
+            start = bisect_left(bins, minimum, key=distance)
+            end = bisect_right(bins, maximum, key=distance)
+            if start < end:
+                return spacing, bins[start], bins[end - 1]
+    raise cv.Invalid(
+        "Range limits must include at least one non-DC FFT bin below the profile's Nyquist range"
+    )
+
+
 def _validate_acquisition(config: ConfigType) -> ConfigType:
     has_registers = CONF_REGISTERS in config or CONF_REGISTERS_FILE in config
     if not has_registers:
@@ -185,23 +215,11 @@ def _validate_acquisition(config: ConfigType) -> ConfigType:
                 "Range processing currently requires one active RX antenna",
                 path=[CONF_NUM_RX_ANTENNAS],
             )
-        bin_spacing_m = (
-            299792458.0
-            / (2.0 * config[CONF_NUM_SAMPLES_PER_CHIRP])
-            * (config[CONF_SAMPLE_RATE_HZ] / config[CONF_CHIRP_SLOPE_HZ_S])
-        )
-        last_bin = config[CONF_NUM_SAMPLES_PER_CHIRP] // 2 - 1
-        if (
-            not math.isfinite(bin_spacing_m)
-            or bin_spacing_m <= 0
-            or config[CONF_MIN_RANGE_M] >= config[CONF_MAX_RANGE_M]
-            or config[CONF_MAX_RANGE_M] > last_bin * bin_spacing_m
-            or math.ceil(config[CONF_MIN_RANGE_M] / bin_spacing_m) > last_bin
-            or max(1, math.ceil(config[CONF_MIN_RANGE_M] / bin_spacing_m))
-            > math.floor(config[CONF_MAX_RANGE_M] / bin_spacing_m)
-        ):
+        _range_bins(config)
+        if not FLOAT32_MIN_NORMAL <= config[CONF_MOTION_THRESHOLD] <= FLOAT32_MAX:
             raise cv.Invalid(
-                "Range limits must include at least one non-DC FFT bin below the profile's Nyquist range"
+                "Motion threshold must be representable as a positive normal 32-bit float",
+                path=[CONF_MOTION_THRESHOLD],
             )
         config.setdefault(
             CONF_PRESENCE_TIMEOUT, cv.positive_time_period_milliseconds("5s")
@@ -324,6 +342,7 @@ async def to_code(config: ConfigType) -> None:
     cg.add(var.set_frame_timeout(config[CONF_TIMEOUT]))
     cg.add(var.set_frame_log_interval(config[CONF_FRAME_LOG_INTERVAL]))
     if CONF_SAMPLE_RATE_HZ in config:
+        spacing, min_bin, max_bin = _range_bins(config)
         storage = cg.new_Pvariable(
             cg.unique_global_id("radar_range_storage", RangeProcessorStorage),
             cg.TemplateArguments(config[CONF_NUM_SAMPLES_PER_CHIRP]),
@@ -331,10 +350,9 @@ async def to_code(config: ConfigType) -> None:
         cg.add(
             var.set_range_parameters(
                 storage.get(),
-                config[CONF_SAMPLE_RATE_HZ],
-                config[CONF_CHIRP_SLOPE_HZ_S],
-                config[CONF_MIN_RANGE_M],
-                config[CONF_MAX_RANGE_M],
+                spacing,
+                min_bin,
+                max_bin,
                 config[CONF_MOTION_THRESHOLD],
                 config[CONF_PRESENCE_TIMEOUT],
             )

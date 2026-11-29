@@ -47,13 +47,12 @@ class BGT60TR13C : public PollingComponent,
     this->acquisition_.config().next_frame_timeout_ms = timeout_ms;
   }
   void set_frame_log_interval(uint32_t interval) { this->frame_log_interval_ = interval; }
-  void set_range_parameters(RangeProcessor *processor, float sample_rate_hz, float chirp_slope_hz_s, float min_range_m,
-                            float max_range_m, float motion_threshold, uint32_t presence_timeout_ms) {
+  void set_range_parameters(RangeProcessor *processor, float bin_spacing_m, uint16_t min_bin, uint16_t max_bin,
+                            float motion_threshold, uint32_t presence_timeout_ms) {
     this->acquisition_.set_range_processor(processor);
-    this->sample_rate_hz_ = sample_rate_hz;
-    this->chirp_slope_hz_s_ = chirp_slope_hz_s;
-    this->min_range_m_ = min_range_m;
-    this->max_range_m_ = max_range_m;
+    this->bin_spacing_m_ = bin_spacing_m;
+    this->min_bin_ = min_bin;
+    this->max_bin_ = max_bin;
     this->motion_threshold_ = motion_threshold;
     this->presence_timeout_ms_ = presence_timeout_ms;
   }
@@ -99,11 +98,10 @@ class BGT60TR13C : public PollingComponent,
   uint16_t samples_per_chirp_{0};
   uint16_t chirps_per_frame_{0};
   uint16_t fifo_threshold_{0};
+  uint16_t min_bin_{0};
+  uint16_t max_bin_{0};
   uint8_t rx_antennas_{1};
-  float sample_rate_hz_{0.0f};
-  float chirp_slope_hz_s_{0.0f};
-  float min_range_m_{0.0f};
-  float max_range_m_{0.0f};
+  float bin_spacing_m_{0.0f};
   float motion_threshold_{0.0f};
   bool diagnostic_{true};
   bool readback_mismatch_{false};
