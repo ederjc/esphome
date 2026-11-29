@@ -1,12 +1,14 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <vector>
 
 namespace esphome::infineon_bgt60tr13c {
+
+inline constexpr size_t MAX_SAMPLES_PER_CHIRP = 1024;
 
 struct RangeDetection {
   bool detected{false};
@@ -20,7 +22,7 @@ class RangeProcessor {
   bool configure(uint16_t samples_per_chirp, uint16_t chirps, uint8_t rx, float sample_rate_hz,
                  float chirp_slope_hz_s, float min_range_m, float max_range_m, float motion_threshold) {
     this->enabled_ = false;
-    if (samples_per_chirp < 4 || samples_per_chirp > 1024 ||
+    if (samples_per_chirp < 4 || samples_per_chirp > MAX_SAMPLES_PER_CHIRP ||
         (samples_per_chirp & (samples_per_chirp - 1)) != 0 || chirps < 2 || chirps > 4096 || rx != 1 ||
         !std::isfinite(sample_rate_hz) || sample_rate_hz <= 0.0f || !std::isfinite(chirp_slope_hz_s) ||
         chirp_slope_hz_s <= 0.0f || !std::isfinite(min_range_m) || min_range_m <= 0.0f ||
@@ -45,13 +47,6 @@ class RangeProcessor {
       return false;
 
     this->motion_threshold_ = motion_threshold;
-    this->input_.assign(samples_per_chirp, 0.0f);
-    this->real_.assign(samples_per_chirp, 0.0f);
-    this->imag_.assign(samples_per_chirp, 0.0f);
-    this->previous_real_.assign(samples_per_chirp / 2, 0.0f);
-    this->previous_imag_.assign(samples_per_chirp / 2, 0.0f);
-    this->motion_power_.assign(samples_per_chirp / 2, 0.0f);
-    this->window_.resize(samples_per_chirp);
     this->window_sum_ = 0.0f;
     for (size_t i = 0; i < samples_per_chirp; i++) {
       this->window_[i] =
@@ -189,13 +184,13 @@ class RangeProcessor {
     }
   }
 
-  std::vector<float> input_;
-  std::vector<float> real_;
-  std::vector<float> imag_;
-  std::vector<float> previous_real_;
-  std::vector<float> previous_imag_;
-  std::vector<float> motion_power_;
-  std::vector<float> window_;
+  std::array<float, MAX_SAMPLES_PER_CHIRP> input_{};
+  std::array<float, MAX_SAMPLES_PER_CHIRP> real_{};
+  std::array<float, MAX_SAMPLES_PER_CHIRP> imag_{};
+  std::array<float, MAX_SAMPLES_PER_CHIRP / 2> previous_real_{};
+  std::array<float, MAX_SAMPLES_PER_CHIRP / 2> previous_imag_{};
+  std::array<float, MAX_SAMPLES_PER_CHIRP / 2> motion_power_{};
+  std::array<float, MAX_SAMPLES_PER_CHIRP> window_{};
   RangeDetection detection_;
   float bin_spacing_m_{0.0f};
   float motion_threshold_{0.0f};
