@@ -80,7 +80,7 @@ jobs:
           python -m pytest -q --no-cov "${tests[@]}"
       - name: Run BMM350 C++ behavior tests
         run: python script/cpp_unit_test.py bmm350
-      - name: Run portable radar protocol and SPI delegate tests
+      - name: Run portable radar protocol, acquisition and SPI delegate tests
         run: |
           cmake -S ifx/tests/bgt60tr13c -B build/ifx-radar-tests -DCMAKE_BUILD_TYPE=Debug
           cmake --build build/ifx-radar-tests --parallel 2
@@ -123,16 +123,19 @@ jobs:
       - name: Compile the PSoC 6 stereo PDM fixture
         shell: bash
         run: |
-          ref='refs/tags/ifx-psoc6-v4.5.0-pdm.1^{}'
+          ref='refs/tags/ifx-psoc6-v4.5.0-pdm.3^{}'
           resolved=$(git ls-remote --exit-code https://github.com/ederjc/zephyr.git "$ref")
-          if [[ "$resolved" != "12c2b1aa0bf8511ff5523e4e651ee3ed63466d06"$'\t'"$ref" ]]; then
+          if [[ "$resolved" != "df499e772715822b2d5bf6c4f45e8a1b66a221ae"$'\t'"$ref" ]]; then
             echo "::error::The PDMv1 Zephyr tag no longer points to the reviewed commit."
             exit 1
           fi
           python -m esphome compile ifx/pdm-stereo-ci.yaml
       - name: Compile the PSoC 6 relative sound-level fixture
         run: python -m esphome compile ifx/sound-level-ci.yaml
+      - name: Compile the BGT60TR13C acquisition (placeholder register list)
+        run: python -m esphome compile tests/components/infineon_bgt60tr13c/test-acquisition.zephyr.yaml
       - name: Compile the PSoC 6 MCUboot OTA fixture
+        if: steps.smoke.outputs.enabled == 'true'
         shell: bash
         run: |
           ref='refs/tags/ifx-psoc6-v4.5.0-ota.1^{}'
