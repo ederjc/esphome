@@ -202,7 +202,8 @@ transmitted. [Bench evidence](https://github.com/ederjc/esphome/issues/6#issueco
 and [physical attribution evidence](https://github.com/ederjc/esphome/issues/28).
 
 This does not prove uninterrupted 10-second delivery, an exact clock
-frequency, or acoustic independence.
+frequency, or acoustic independence. Physical U4/U5 attribution was verified
+separately as described above.
 
 ## Public source references (inspected from the pinned local public cache)
 
