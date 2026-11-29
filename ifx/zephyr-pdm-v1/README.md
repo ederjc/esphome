@@ -15,8 +15,9 @@ implementation of Zephyr's existing MXPDM v2 driver.
 The verified public schematic **630-60699-01 revision 03, sheet 10** has two
 IM72D128V01XTMA1 microphones, **U4 and U5**. They share P10.4 (PDMCLK) and
 P10.5 (PDMDATA), with opposite clock-edge selects. Both channels must work.
-Channel 0/1 are converter left/right; physical U4/U5 attribution and edge order
-still require bench verification. Do not describe this as a single microphone.
+Channel 0/1 are converter left/right. A1 hardware cover/tap tests using
+aggregate dBFS metrics verified that U4 maps to channel 1/right and U5 maps to
+channel 0/left. No PCM was retained. Do not describe this as a single microphone.
 
 CY8C624ABZI-S2D44 has `CY_IP_MXAUDIOSS_VERSION == 1`, PDM0 at `0x40a00000`,
 and interrupt 157. Its exact 124-BGA pin map selects HSIOM 21 for both signals.
@@ -195,10 +196,13 @@ runs. Stereo delivery was approximately 15.6 kframes/s, both logical channels
 had nonzero samples, capture resumed after each restart, and the fixture
 reported zero callbacks during STOP. The credential-free core image was
 restored and emitted fresh heartbeats. No room audio was saved, transmitted, or
-published. [Bench evidence](https://github.com/ederjc/esphome/issues/6#issuecomment-7247515816).
+published. Separate physical cover/tap runs mapped U4 to PDM channel 1/right
+and U5 to channel 0/left using only aggregate dBFS metrics; no PCM was saved or
+transmitted. [Bench evidence](https://github.com/ederjc/esphome/issues/6#issuecomment-7247515816)
+and [physical attribution evidence](https://github.com/ederjc/esphome/issues/28).
 
 This does not prove uninterrupted 10-second delivery, an exact clock
-frequency, acoustic independence, or physical U4/U5 attribution.
+frequency, or acoustic independence.
 
 ## Public source references (inspected from the pinned local public cache)
 
