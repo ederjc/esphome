@@ -122,8 +122,8 @@ class RangeProcessor {
  protected:
   void process_chirp_() {
     float mean = 0.0f;
-    for (float sample : this->input_)
-      mean += sample;
+    for (size_t i = 0; i < this->samples_per_chirp_; i++)
+      mean += this->input_[i];
     mean /= static_cast<float>(this->samples_per_chirp_);
 
     for (size_t i = 0; i < this->samples_per_chirp_; i++) {
