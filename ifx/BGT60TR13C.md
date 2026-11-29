@@ -62,7 +62,8 @@ require a register list; the diagnostic mode publishes nothing.
 ## Vendor-independent range and motion outputs
 
 Optional range processing uses an in-place Hann-windowed radix-2 FFT on each
-chirp from RX1, then compares each complex range bin between successive chirps.
+chirp from the profile's sole active receiver, then compares each complex range
+bin between successive chirps. Only the separate vendor LFSR test requires RX1.
 The strongest bin whose RMS complex change exceeds `motion_threshold` publishes
 `distance`; `range_motion` publishes that change in ADC LSB. `presence` stays
 on and `distance` retains its last reading for `presence_timeout` after the last

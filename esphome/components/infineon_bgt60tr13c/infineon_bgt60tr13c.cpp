@@ -333,7 +333,7 @@ void BGT60TR13C::dump_config() {
         this->acquisition_.config().use_interrupt ? "interrupt + FSTAT watchdog" : "IRQ pin level + FSTAT poll",
         this->acquisition_.config().first_frame_timeout_ms);
     if (this->acquisition_.range_processor() != nullptr)
-      ESP_LOGCONFIG(TAG, "  Range processing: RX1, bins %u-%u, %.3f m spacing", unsigned(this->min_bin_),
+      ESP_LOGCONFIG(TAG, "  Range processing: one RX channel, bins %u-%u, %.3f m spacing", unsigned(this->min_bin_),
                     unsigned(this->max_bin_), this->bin_spacing_m_);
     if (this->data_rate_ != spi::DATA_RATE_1MHZ)
       ESP_LOGW(TAG, "  SPI clock differs from the bench-verified 1 MHz");
