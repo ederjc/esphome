@@ -68,7 +68,8 @@ so.
    and reconnects. For rollback changes, test an unconfirmed update and verify
    that the previously confirmed image boots again. Follow the reviewed OTA
    test plan for the current flash layout; do not program an unreviewed
-   layout.
+   layout. [MCUboot and native OTA](OTA.md) describes the layout, the
+   factory HEX and when a second update is accepted.
 
 For the core platform fixture, `hardware_smoke.py` programs and verifies the
 flash, then checks the first boot after programming before resetting the board
