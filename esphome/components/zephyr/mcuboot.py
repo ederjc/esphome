@@ -269,6 +269,11 @@ def imgtool_options(extra_args: str) -> dict[str, list[str]]:
     return options
 
 
+def imgtool_key_options(options: dict[str, list[str]]) -> list[str]:
+    """The options in options that would sign with another key than MCUboot's."""
+    return [name for name in IMGTOOL_KEY_OPTIONS if name in options]
+
+
 def _imgtool_args(uploader: dict[str, str]) -> dict[str, list[str]]:
     """Options from the application's CONFIG_MCUBOOT_EXTRA_IMGTOOL_ARGS."""
     value = uploader.get("CONFIG_MCUBOOT_EXTRA_IMGTOOL_ARGS", "")
@@ -707,3 +712,63 @@ def write_factory_hex(build_dir: Path, python_bin: Path, env: dict[str, str]) ->
         factory.unlink(missing_ok=True)
         raise EsphomeError(f"Failed to merge MCUboot and the signed app into {factory}")
     _LOGGER.info("Factory HEX: %s", factory)
+
+
+# What Zephyr signs for the app; the factory HEX is merged from them
+SIGNED_IMAGES = ("zephyr.signed.bin", "zephyr.signed.hex")
+
+
+def _cmake_cache_value(cache: Path, name: str) -> str | None:
+    if cache.is_file():
+        for line in cache.read_text(encoding="utf-8").splitlines():
+            entry, sep, value = line.partition("=")
+            if sep and entry.split(":", 1)[0] == name:
+                return value
+    return None
+
+
+def verify_signed_images(
+    build_dir: Path, key: Path, python_bin: Path, env: dict[str, str]
+) -> None:
+    """Fail unless the app's signing used only MCUboot's key, and imgtool verify
+    finds a valid signature by key, the key MCUboot was built with, in every signed
+    image.
+
+    Zephyr adds CONFIG_MCUBOOT_EXTRA_IMGTOOL_ARGS after its own --key, so a key
+    option there would otherwise sign with another key.
+    """
+    from esphome.framework_helpers import run_command_ok  # noqa: PLC0415
+
+    app_dir = build_dir / "zephyr" / "zephyr"
+    config = app_dir / ".config"
+    try:
+        options = _imgtool_args(_read_kconfig(config))
+    except (OSError, ValueError) as err:
+        raise EsphomeError(
+            f"Cannot verify the MCUboot signing: CONFIG_MCUBOOT_EXTRA_IMGTOOL_ARGS "
+            f"in {config} is invalid ({err})"
+        ) from err
+    if used := imgtool_key_options(options):
+        raise EsphomeError(
+            f"CONFIG_MCUBOOT_EXTRA_IMGTOOL_ARGS sets {', '.join(used)}; the app "
+            "must be signed with the MCUboot key only"
+        )
+    imgtool = _cmake_cache_value(build_dir / "zephyr" / "CMakeCache.txt", "IMGTOOL")
+    if imgtool is None:
+        raise EsphomeError(
+            f"Cannot verify the MCUboot signing: no IMGTOOL in {build_dir}"
+        )
+    if not key.is_absolute() or not key.is_file():
+        raise EsphomeError(f"Cannot verify the MCUboot signing: no key file {key}")
+    for name in SIGNED_IMAGES:
+        image = app_dir / name
+        if not image.is_file():
+            raise EsphomeError(f"{image} not found")
+        if not run_command_ok(
+            [str(python_bin), imgtool, "verify", "-k", str(key), str(image)],
+            env=env,
+        ):
+            raise EsphomeError(
+                f"{image} has no valid signature by the MCUboot key {key}"
+            )
+    _LOGGER.info("Verified the signed images against the MCUboot key %s", key)

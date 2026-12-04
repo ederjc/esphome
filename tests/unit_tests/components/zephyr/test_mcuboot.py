@@ -726,3 +726,82 @@ def test_factory_hex_skips_a_stale_bootloader(tmp_path: Path) -> None:
     with patch.object(mcuboot.CORE, "skip_bootloader", True):
         mcuboot.write_factory_hex(build, Path(sys.executable), env)
     assert not factory.exists()
+
+
+# Stands in for imgtool.py verify: a signed image here holds the path of its key
+_FAKE_IMGTOOL = """
+import sys
+args = sys.argv[1:]
+assert args[:2] == ["verify", "-k"], args
+with open(args[-1]) as f:
+    sys.exit(0 if f.read() == "signed by " + args[2] else 1)
+"""
+
+
+def _signed_build(
+    tmp_path: Path, extra_args: str = "--max-sectors 58", signer: Path | None = None
+) -> tuple[Path, Path]:
+    build = tmp_path / ".west_build"
+    key = tmp_path / "keys" / "signing.key"
+    key.parent.mkdir()
+    key.write_text("not a key")
+    imgtool = tmp_path / "imgtool.py"
+    imgtool.write_text(_FAKE_IMGTOOL)
+    app_dir = build / "zephyr" / "zephyr"
+    app_dir.mkdir(parents=True)
+    (build / "zephyr" / "CMakeCache.txt").write_text(
+        f"ZEPHYR_BASE:PATH=/sdk/zephyr\nIMGTOOL:FILEPATH={imgtool}\n"
+    )
+    (app_dir / ".config").write_text(
+        f'CONFIG_MCUBOOT_EXTRA_IMGTOOL_ARGS="{extra_args}"\n'
+    )
+    for name in mcuboot.SIGNED_IMAGES:
+        (app_dir / name).write_text(f"signed by {signer or key}")
+    return build, key
+
+
+def test_verify_signed_images_checks_every_image(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    build, key = _signed_build(tmp_path)
+    with caplog.at_level("INFO"):
+        mcuboot.verify_signed_images(build, key, Path(sys.executable), dict(os.environ))
+    assert f"against the MCUboot key {key}" in caplog.text
+
+
+@pytest.mark.parametrize("name", mcuboot.SIGNED_IMAGES)
+def test_verify_signed_images_rejects_another_signer(tmp_path: Path, name: str) -> None:
+    build, key = _signed_build(tmp_path)
+    (build / "zephyr/zephyr" / name).write_text("signed by /other.key")
+    with pytest.raises(EsphomeError, match=f"{name} has no valid signature"):
+        mcuboot.verify_signed_images(build, key, Path(sys.executable), dict(os.environ))
+
+
+@pytest.mark.parametrize(
+    ("extra_args", "match"),
+    [
+        ("-M58 -k/other.key", "sets --key"),
+        ("--key=/other.key", "sets --key"),
+        ("-ck /other.key", "sets --key"),
+        ("--fix-sig sig.bin --fix-sig-pubkey pub", "sets --fix-sig, --fix-sig-pubkey"),
+        ("--max-sectors", "is invalid"),
+    ],
+)
+def test_verify_signed_images_rejects_key_options(
+    tmp_path: Path, extra_args: str, match: str
+) -> None:
+    """Zephyr passes these after its --key, so imgtool would sign with them."""
+    build, key = _signed_build(tmp_path, extra_args)
+    with pytest.raises(EsphomeError, match=match):
+        mcuboot.verify_signed_images(build, key, Path(sys.executable), dict(os.environ))
+
+
+def test_verify_signed_images_needs_imgtool_and_the_key(tmp_path: Path) -> None:
+    build, key = _signed_build(tmp_path)
+    with pytest.raises(EsphomeError, match="no key file"):
+        mcuboot.verify_signed_images(
+            build, key.with_name("missing.key"), Path(sys.executable), {}
+        )
+    (build / "zephyr" / "CMakeCache.txt").write_text("ZEPHYR_BASE:PATH=/z\n")
+    with pytest.raises(EsphomeError, match="no IMGTOOL"):
+        mcuboot.verify_signed_images(build, key, Path(sys.executable), {})

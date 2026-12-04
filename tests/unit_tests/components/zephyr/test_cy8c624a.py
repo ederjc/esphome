@@ -116,6 +116,11 @@ def test_development_key_opt_in_warns(
         (_DEV_KEY, {"SB_CONFIG_BOOT_SIGNATURE_KEY_FILE": "k.pem"}, "instead of"),
         (_DEV_KEY, {"CONFIG_MCUBOOT_SIGNATURE_KEY_FILE": "k.pem"}, "instead of"),
         (_DEV_KEY, {"mcuboot": {"BOOT_SIGNATURE_KEY_FILE": "k.pem"}}, "instead of"),
+        (_DEV_KEY, {"MCUBOOT_EXTRA_IMGTOOL_ARGS": "-M58 -kk.pem"}, "another key"),
+        (_DEV_KEY, {"MCUBOOT_EXTRA_IMGTOOL_ARGS": "--key=k.pem"}, "another key"),
+        (_DEV_KEY, {"MCUBOOT_EXTRA_IMGTOOL_ARGS": "-ck k.pem"}, "another key"),
+        (_DEV_KEY, {"MCUBOOT_EXTRA_IMGTOOL_ARGS": "--fix-sig s"}, "another key"),
+        (_DEV_KEY, {"MCUBOOT_EXTRA_IMGTOOL_ARGS": "--kye k"}, "Invalid imgtool"),
     ],
 )
 def test_signing_key_misconfigurations(
@@ -124,6 +129,10 @@ def test_signing_key_misconfigurations(
     (tmp_path / "signing.pem").write_text("not a key", encoding="utf-8")
     with pytest.raises(cv.Invalid, match=match):
         _schema(tmp_path, dict(advanced), kconfig)
+
+
+def test_imgtool_args_without_a_key_are_accepted(tmp_path: Path) -> None:
+    _schema(tmp_path, dict(_DEV_KEY), {"MCUBOOT_EXTRA_IMGTOOL_ARGS": "-cM58"})
 
 
 def test_signing_key_reaches_sysbuild(tmp_path: Path) -> None:

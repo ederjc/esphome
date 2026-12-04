@@ -20,7 +20,12 @@ from esphome.components.zephyr.const import (
     CONF_RUNNER,
     KEY_BOOTLOADER,
 )
-from esphome.components.zephyr.mcuboot import write_factory_hex
+from esphome.components.zephyr.mcuboot import (
+    imgtool_key_options,
+    imgtool_options,
+    verify_signed_images,
+    write_factory_hex,
+)
 from esphome.components.zephyr.partitions import BootLayout
 from esphome.components.zephyr.variants import (
     ZEPHYR_MAINLINE,
@@ -317,15 +322,22 @@ def _validate_signing_key(framework: ConfigType, bootloader: str) -> None:
             )
         return
     for name, value in framework.get(CONF_KCONFIG_OPTIONS, {}).items():
-        names = (
-            [(name, image) for image in value] if isinstance(value, dict) else [(name,)]
+        values = (
+            [((name, image), item) for image, item in value.items()]
+            if isinstance(value, dict)
+            else [((name,), value)]
         )
-        for option_path in names:
-            if option_path[-1].removeprefix("CONFIG_") in _KEY_FILE_KCONFIG:
+        for option_path, item in values:
+            symbol = option_path[-1].removeprefix("CONFIG_")
+            if symbol in _KEY_FILE_KCONFIG:
                 raise cv.Invalid(
                     f"Set the MCUboot key with '{CONF_SIGNING_KEY}' instead of "
                     f"'{CONF_KCONFIG_OPTIONS}', so ESPHome can verify the build used it",
                     [CONF_FRAMEWORK, CONF_KCONFIG_OPTIONS, *option_path],
+                )
+            if symbol == "MCUBOOT_EXTRA_IMGTOOL_ARGS":
+                _validate_imgtool_args(
+                    str(item), [CONF_FRAMEWORK, CONF_KCONFIG_OPTIONS, *option_path]
                 )
     if key is not None and insecure:
         raise cv.Invalid(
@@ -348,6 +360,20 @@ def _validate_signing_key(framework: ConfigType, bootloader: str) -> None:
             "anyone can sign firmware this device will boot. Never use '%s: true' "
             "for a production device.",
             CONF_INSECURE_DEVELOPMENT_KEY,
+        )
+
+
+def _validate_imgtool_args(value: str, path: list[str]) -> None:
+    """Zephyr adds these after its own --key, so imgtool would take a key here."""
+    try:
+        options = imgtool_options(value)
+    except ValueError as err:
+        raise cv.Invalid(f"Invalid imgtool sign arguments: {err}", path) from err
+    if used := imgtool_key_options(options):
+        raise cv.Invalid(
+            f"{', '.join(used)} would sign the app with another key than MCUboot "
+            f"checks; set the key with '{CONF_SIGNING_KEY}'",
+            path,
         )
 
 
@@ -410,10 +436,10 @@ def _mcuboot_to_code(signing_key: Path | None) -> None:
     )
 
 
-def check_signing_key(build_dir: Path, signing_key: Path | None) -> None:
-    """Fail unless sysbuild, MCUboot and the app's signing all used one key, and it
-    is the configured signing_key; without one (insecure_development_key), warn
-    which key it was."""
+def check_signing_key(build_dir: Path, signing_key: Path | None) -> Path:
+    """The key the build used. Fail unless sysbuild, MCUboot and the app's signing
+    all used one key, and it is the configured signing_key; without one
+    (insecure_development_key), warn which key it was."""
     used = {}
     for relpath, symbol in _KEY_FILE_CONFIGS:
         config_file = build_dir / relpath
@@ -436,6 +462,7 @@ def check_signing_key(build_dir: Path, signing_key: Path | None) -> None:
             f"The build signed with {key}, not the configured '{CONF_SIGNING_KEY}' "
             f"{signing_key}"
         )
+    return key
 
 
 def _kconfig_string(config_file: Path, symbol: str) -> str | None:
@@ -449,10 +476,12 @@ def _kconfig_string(config_file: Path, symbol: str) -> str | None:
 
 
 def post_build(python_bin: Path, west_env: dict) -> None:
-    """Check the MCUboot signing key the build used and write the factory HEX."""
+    """Check the MCUboot key the build and the signed images used, and write the
+    factory HEX."""
     if zephyr_data()[KEY_BOOTLOADER] != BOOTLOADER_MCUBOOT:
         return
     build_dir = CORE.relative_build_path(".west_build")
     advanced = CORE.config[PLATFORM_INFINEON][CONF_FRAMEWORK][CONF_ADVANCED]
-    check_signing_key(build_dir, advanced.get(CONF_SIGNING_KEY))
+    key = check_signing_key(build_dir, advanced.get(CONF_SIGNING_KEY))
+    verify_signed_images(build_dir, key, python_bin, west_env)
     write_factory_hex(build_dir, python_bin, west_env)
