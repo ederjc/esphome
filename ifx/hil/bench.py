@@ -39,6 +39,10 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+# Data length of each Intel HEX record type OpenOCD accepts; data records vary
+HEX_RECORD_LENGTH = {0: None, 1: 0, 2: 2, 3: 4, 4: 2, 5: 4}
+
+
 def hex_extent(image: Path) -> tuple[int, int]:
     """Validate an Intel HEX image and return its [start, end) extent.
 
@@ -59,6 +63,10 @@ def hex_extent(image: Path) -> tuple[int, int]:
         if len(raw) < 5 or len(raw) != raw[0] + 5 or sum(raw) & 0xFF:
             raise ValueError(f"{image}: bad length or checksum in record {number}")
         count, kind, data = raw[0], raw[3], raw[4:-1]
+        if kind not in HEX_RECORD_LENGTH or (
+            kind != 0 and (count != HEX_RECORD_LENGTH[kind] or raw[1] or raw[2])
+        ):
+            raise ValueError(f"{image}: unsupported record {number}")
         if kind == 0:
             address = base + (raw[1] << 8 | raw[2])
             start = address if start is None else min(start, address)
