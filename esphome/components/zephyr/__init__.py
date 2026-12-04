@@ -111,6 +111,7 @@ from .dts_lookup import (  # noqa: F401
 )
 from .gpio import zephyr_pin_to_code as _zephyr_pin_to_code  # noqa: F401
 from .mcuboot import (  # noqa: F401
+    FACTORY_HEX,
     apply_swap_method,
     validate_swap_method,
     zephyr_skip_bootloader_supported,
@@ -1988,7 +1989,7 @@ def get_download_types(storage_json: StorageJSON) -> list[dict[str, str]]:
                 "download": f"{storage_json.name}.uf2",
             },
         ]
-    else:
+    elif not (app_dir / "zephyr.signed.bin").is_file():
         types = [
             {
                 "title": "HEX package",
@@ -1997,6 +1998,28 @@ def get_download_types(storage_json: StorageJSON) -> list[dict[str, str]]:
                 "download": f"{storage_json.name}.hex",
             },
         ]
+    # MCUboot does not boot the unsigned zephyr.hex
+    elif (app_dir / FACTORY_HEX).is_file():
+        types = [
+            {
+                "title": "Factory HEX package",
+                "description": "MCUboot and the signed app, for flashing via a debug probe.",
+                "file": FACTORY_HEX,
+                "download": f"{storage_json.name}.factory.hex",
+            },
+        ]
+    elif (app_dir / "zephyr.signed.hex").is_file():
+        types = [
+            {
+                "title": "Signed app HEX package",
+                "description": "For flashing via a debug probe onto a device that "
+                "already has MCUboot.",
+                "file": "zephyr.signed.hex",
+                "download": f"app-{storage_json.name}.hex",
+            },
+        ]
+    else:
+        types = []
     # nRF52 serial DFU package, written next to the build's zephyr/ directory
     dfu_package = Path("..", "..", "..", "firmware.zip")
     if (app_dir / dfu_package).is_file():

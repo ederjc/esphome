@@ -20,6 +20,7 @@ from esphome.components.zephyr.const import (
     CONF_RUNNER,
     KEY_BOOTLOADER,
 )
+from esphome.components.zephyr.mcuboot import write_factory_hex
 from esphome.components.zephyr.partitions import BootLayout
 from esphome.components.zephyr.variants import (
     ZEPHYR_MAINLINE,
@@ -448,10 +449,10 @@ def _kconfig_string(config_file: Path, symbol: str) -> str | None:
 
 
 def post_build(python_bin: Path, west_env: dict) -> None:
-    """Check the MCUboot signing key the build used."""
+    """Check the MCUboot signing key the build used and write the factory HEX."""
     if zephyr_data()[KEY_BOOTLOADER] != BOOTLOADER_MCUBOOT:
         return
+    build_dir = CORE.relative_build_path(".west_build")
     advanced = CORE.config[PLATFORM_INFINEON][CONF_FRAMEWORK][CONF_ADVANCED]
-    check_signing_key(
-        CORE.relative_build_path(".west_build"), advanced.get(CONF_SIGNING_KEY)
-    )
+    check_signing_key(build_dir, advanced.get(CONF_SIGNING_KEY))
+    write_factory_hex(build_dir, python_bin, west_env)

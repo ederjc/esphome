@@ -23,6 +23,9 @@ from esphome.types import ConfigType
 
 _LOGGER = logging.getLogger(__name__)
 
+# MCUboot and the signed app in one HEX beside the app, for a debug probe
+FACTORY_HEX = "zephyr.factory.hex"
+
 _SYSBUILD_MODE = {
     "scratch": "MCUBOOT_MODE_SWAP_SCRATCH",
     "move": "MCUBOOT_MODE_SWAP_USING_MOVE",
@@ -520,3 +523,42 @@ def check_mcuboot_swap_limit(build_dir: Path, image: Path) -> None:
         size,
         limit,
     )
+
+
+def write_factory_hex(build_dir: Path, python_bin: Path, env: dict[str, str]) -> None:
+    """Merge MCUboot's HEX and the signed app's into FACTORY_HEX.
+
+    Any address both images use is an error. A build that skipped the bootloader
+    gets no factory HEX: its MCUboot HEX may be stale.
+    """
+    from esphome.framework_helpers import run_command_ok  # noqa: PLC0415
+
+    app_dir = build_dir / "zephyr" / "zephyr"
+    factory = app_dir / FACTORY_HEX
+    factory.unlink(missing_ok=True)
+    if CORE.skip_bootloader:
+        _LOGGER.info("Bootloader skipped; not writing %s", FACTORY_HEX)
+        return
+    images = [
+        build_dir / "mcuboot" / "zephyr" / "zephyr.hex",
+        app_dir / "zephyr.signed.hex",
+    ]
+    for image in images:
+        if not image.is_file():
+            raise EsphomeError(f"{image} not found; cannot write {FACTORY_HEX}")
+    mergehex = Path(env["ZEPHYR_BASE"]) / "scripts" / "build" / "mergehex.py"
+    if not run_command_ok(
+        [
+            str(python_bin),
+            str(mergehex),
+            "--overlap",
+            "error",
+            "-o",
+            str(factory),
+            *map(str, images),
+        ],
+        env=env,
+    ):
+        factory.unlink(missing_ok=True)
+        raise EsphomeError(f"Failed to merge MCUboot and the signed app into {factory}")
+    _LOGGER.info("Factory HEX: %s", factory)

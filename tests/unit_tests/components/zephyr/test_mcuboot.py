@@ -1,8 +1,10 @@
 """Tests for the MCUboot swap-size check after a Zephyr RTOS build."""
 
 from dataclasses import dataclass, field
+import os
 from pathlib import Path
 import pickle
+import sys
 from unittest.mock import patch
 
 import pytest
@@ -467,3 +469,63 @@ def test_logical_offset_rejects_a_settings_partition_in_a_slot(tmp_path: Path) -
     _uploader_config(tmp_path, _LOGICAL_APP, uploader_edt)
     with patch(_LOAD_EDTLIB), pytest.raises(EsphomeError, match="settings.*overlap"):
         check_mcuboot_swap_limit(tmp_path, image)
+
+
+# Stands in for Zephyr's scripts/build/mergehex.py: records its arguments, or fails
+_FAKE_MERGEHEX = """
+import sys
+args = sys.argv[1:]
+if "fail" in open(args[-1]).read():
+    sys.exit(1)
+open(args[args.index("-o") + 1], "w").write(" ".join(args))
+"""
+
+
+def _factory_build(tmp_path: Path, app: str = "app") -> tuple[Path, dict[str, str]]:
+    build = tmp_path / ".west_build"
+    for relpath, content in (
+        ("mcuboot/zephyr/zephyr.hex", "boot"),
+        ("zephyr/zephyr/zephyr.signed.hex", app),
+    ):
+        (build / relpath).parent.mkdir(parents=True, exist_ok=True)
+        (build / relpath).write_text(content)
+    script = tmp_path / "zephyr" / "scripts" / "build" / "mergehex.py"
+    script.parent.mkdir(parents=True)
+    script.write_text(_FAKE_MERGEHEX)
+    return build, {**os.environ, "ZEPHYR_BASE": str(tmp_path / "zephyr")}
+
+
+def test_factory_hex_merges_mcuboot_and_the_signed_app(tmp_path: Path) -> None:
+    build, env = _factory_build(tmp_path)
+    mcuboot.write_factory_hex(build, Path(sys.executable), env)
+    args = (build / "zephyr/zephyr" / mcuboot.FACTORY_HEX).read_text().split()
+    assert args[:2] == ["--overlap", "error"]
+    assert args[-2:] == [
+        str(build / "mcuboot/zephyr/zephyr.hex"),
+        str(build / "zephyr/zephyr/zephyr.signed.hex"),
+    ]
+
+
+def test_factory_hex_is_not_left_behind_by_a_failed_merge(tmp_path: Path) -> None:
+    build, env = _factory_build(tmp_path, app="fail")
+    factory = build / "zephyr/zephyr" / mcuboot.FACTORY_HEX
+    factory.write_text("stale")
+    with pytest.raises(EsphomeError, match="Failed to merge"):
+        mcuboot.write_factory_hex(build, Path(sys.executable), env)
+    assert not factory.exists()
+
+
+def test_factory_hex_needs_both_images(tmp_path: Path) -> None:
+    build, env = _factory_build(tmp_path)
+    (build / "zephyr/zephyr/zephyr.signed.hex").unlink()
+    with pytest.raises(EsphomeError, match="zephyr.signed.hex not found"):
+        mcuboot.write_factory_hex(build, Path(sys.executable), env)
+
+
+def test_factory_hex_skips_a_stale_bootloader(tmp_path: Path) -> None:
+    build, env = _factory_build(tmp_path)
+    factory = build / "zephyr/zephyr" / mcuboot.FACTORY_HEX
+    factory.write_text("stale")
+    with patch.object(mcuboot.CORE, "skip_bootloader", True):
+        mcuboot.write_factory_hex(build, Path(sys.executable), env)
+    assert not factory.exists()

@@ -156,11 +156,22 @@ APP = ".west_build/zephyr/zephyr/"
             [f"{APP}zephyr.uf2", f"{APP}zephyr.hex", f"{APP}zephyr.signed.bin"],
             ["zephyr.uf2", "zephyr.signed.bin"],
         ),
-        # Most families with MCUboot: the HEX is the app only, as nrf52's on SDK 3.4+
+        # MCUboot rejects the unsigned app HEX; offer MCUboot with the signed app
         (
-            [f"{APP}zephyr.hex", f"{APP}zephyr.signed.bin"],
-            ["zephyr.hex", "zephyr.signed.bin"],
+            [
+                f"{APP}zephyr.hex",
+                f"{APP}zephyr.signed.hex",
+                f"{APP}zephyr.factory.hex",
+                f"{APP}zephyr.signed.bin",
+            ],
+            ["zephyr.factory.hex", "zephyr.signed.bin"],
         ),
+        # or, without a factory HEX, the signed app for a device that has MCUboot
+        (
+            [f"{APP}zephyr.hex", f"{APP}zephyr.signed.hex", f"{APP}zephyr.signed.bin"],
+            ["zephyr.signed.hex", "zephyr.signed.bin"],
+        ),
+        ([f"{APP}zephyr.hex", f"{APP}zephyr.signed.bin"], ["zephyr.signed.bin"]),
         # nRF52 with an Adafruit bootloader: its serial DFU package sits in the build directory
         (
             [f"{APP}zephyr.uf2", "firmware.zip"],
@@ -181,13 +192,17 @@ def test_zephyr_toolchain_offers_what_the_build_made(
     [
         # ESP32 Zephyr builds make no HEX file
         ("esp32", ["zephyr.signed.bin"]),
-        ("rp2", ["zephyr.hex", "zephyr.signed.bin"]),
+        ("rp2", ["zephyr.signed.hex", "zephyr.signed.bin"]),
     ],
 )
 def test_zephyr_builds_on_esp32_and_rp2_use_the_zephyr_list(
     tmp_path: Path, platform: str, expected: list[str]
 ) -> None:
     files = _zephyr_files(
-        tmp_path, f"{APP}zephyr.signed.bin", platform=platform, framework="zephyr"
+        tmp_path,
+        f"{APP}zephyr.signed.hex",
+        f"{APP}zephyr.signed.bin",
+        platform=platform,
+        framework="zephyr",
     )
     assert files == expected
