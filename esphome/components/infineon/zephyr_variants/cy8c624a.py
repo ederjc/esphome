@@ -1,3 +1,6 @@
+import logging
+from pathlib import Path
+
 import esphome.codegen as cg
 from esphome.components.zephyr import (
     HexValue,
@@ -12,6 +15,8 @@ from esphome.components.zephyr.const import (
     ADVANCED_SCHEMA,
     BOOTLOADER_MCUBOOT,
     BOOTLOADER_SCHEMA,
+    CONF_BOOTLOADER,
+    CONF_KCONFIG_OPTIONS,
     CONF_RUNNER,
     KEY_BOOTLOADER,
 )
@@ -29,17 +34,47 @@ from esphome.const import (
     CONF_FRAMEWORK,
     CONF_SOURCE,
     CONF_WIFI,
+    PLATFORM_INFINEON,
     ThreadModel,
     Toolchain,
 )
-from esphome.core import CORE
+from esphome.core import CORE, EsphomeError
 from esphome.types import ConfigType
 
 from . import infineon_psoc6_family
 
 _BOARD = infineon_psoc6_family.AI_KIT_BOARD
 
-_ADVANCED_SCHEMA: cv.Schema = ADVANCED_SCHEMA.extend(BOOTLOADER_SCHEMA)
+_LOGGER = logging.getLogger(__name__)
+
+CONF_SIGNING_KEY = "signing_key"
+CONF_INSECURE_DEVELOPMENT_KEY = "insecure_development_key"
+
+_ADVANCED_SCHEMA: cv.Schema = ADVANCED_SCHEMA.extend(BOOTLOADER_SCHEMA).extend(
+    {
+        # ECDSA P-256 PEM key that signs the app and whose public half MCUboot embeds
+        cv.Optional(CONF_SIGNING_KEY): cv.file_,
+        cv.Optional(CONF_INSECURE_DEVELOPMENT_KEY, default=False): cv.boolean,
+    }
+)
+
+# Kconfig symbols that would name the key behind the signing_key option's back
+_KEY_FILE_KCONFIG = frozenset(
+    {
+        "SB_CONFIG_BOOT_SIGNATURE_KEY_FILE",
+        "BOOT_SIGNATURE_KEY_FILE",
+        "MCUBOOT_SIGNATURE_KEY_FILE",
+    }
+)
+
+# The image .config files that record the key each build step used, relative to
+# .west_build: sysbuild's own, MCUboot's (which embeds the public key) and the
+# app's (which imgtool signs with).
+_KEY_FILE_CONFIGS = (
+    ("zephyr/.config", "SB_CONFIG_BOOT_SIGNATURE_KEY_FILE"),
+    ("mcuboot/zephyr/.config", "CONFIG_BOOT_SIGNATURE_KEY_FILE"),
+    ("zephyr/zephyr/.config", "CONFIG_MCUBOOT_SIGNATURE_KEY_FILE"),
+)
 
 VARIANT = ZephyrVariant(
     name="CY8C624A",
@@ -252,15 +287,67 @@ def config_schema(config: ConfigType) -> ConfigType:
     advanced = framework[CONF_ADVANCED] = _ADVANCED_SCHEMA(
         framework.get(CONF_ADVANCED, {})
     )
+    bootloader = infineon_psoc6_family.bootloader(advanced)
+    _validate_signing_key(framework, bootloader)
     resolved = resolve_variant(VARIANT, config, "mainline PSoC 6 support")
     set_variant_core_data(
         resolved,
         config,
-        bootloader=infineon_psoc6_family.bootloader(advanced),
+        bootloader=bootloader,
         sdk_source=source,
         runner=advanced.get(CONF_RUNNER),
     )
     return config
+
+
+def _validate_signing_key(framework: ConfigType, bootloader: str) -> None:
+    advanced = framework[CONF_ADVANCED]
+    key = advanced.get(CONF_SIGNING_KEY)
+    insecure = advanced[CONF_INSECURE_DEVELOPMENT_KEY]
+    path = [CONF_FRAMEWORK, CONF_ADVANCED]
+    if bootloader != BOOTLOADER_MCUBOOT:
+        if key is not None or insecure:
+            option = (
+                CONF_SIGNING_KEY if key is not None else CONF_INSECURE_DEVELOPMENT_KEY
+            )
+            raise cv.Invalid(
+                f"'{option}' requires '{CONF_BOOTLOADER}: {BOOTLOADER_MCUBOOT}'",
+                [*path, option],
+            )
+        return
+    for name, value in framework.get(CONF_KCONFIG_OPTIONS, {}).items():
+        names = (
+            [(name, image) for image in value] if isinstance(value, dict) else [(name,)]
+        )
+        for option_path in names:
+            if option_path[-1].removeprefix("CONFIG_") in _KEY_FILE_KCONFIG:
+                raise cv.Invalid(
+                    f"Set the MCUboot key with '{CONF_SIGNING_KEY}' instead of "
+                    f"'{CONF_KCONFIG_OPTIONS}', so ESPHome can verify the build used it",
+                    [CONF_FRAMEWORK, CONF_KCONFIG_OPTIONS, *option_path],
+                )
+    if key is not None and insecure:
+        raise cv.Invalid(
+            f"'{CONF_SIGNING_KEY}' and '{CONF_INSECURE_DEVELOPMENT_KEY}' exclude each "
+            "other",
+            [*path, CONF_INSECURE_DEVELOPMENT_KEY],
+        )
+    if key is None and not insecure:
+        raise cv.Invalid(
+            f"MCUboot needs '{CONF_SIGNING_KEY}': the path of your private ECDSA P-256 "
+            "PEM key, e.g. from 'imgtool keygen -t ecdsa-p256 -k <file>'. Without one "
+            "MCUboot's published development key would sign the firmware, and anyone "
+            f"could sign images the device boots. Set '{CONF_INSECURE_DEVELOPMENT_KEY}: "
+            "true' only for test builds.",
+            [*path, CONF_SIGNING_KEY],
+        )
+    if insecure:
+        _LOGGER.warning(
+            "MCUboot signs with its published development key (root-ec-p256.pem): "
+            "anyone can sign firmware this device will boot. Never use '%s: true' "
+            "for a production device.",
+            CONF_INSECURE_DEVELOPMENT_KEY,
+        )
 
 
 def to_code(config: ConfigType) -> None:
@@ -278,7 +365,9 @@ def to_code(config: ConfigType) -> None:
     zephyr_add_prj_conf("ZMS_NO_DOUBLE_WRITE", True)
     zephyr_add_prj_conf("SETTINGS_ZMS_SECTOR_SIZE_MULT", 16)
     if zephyr_data()[KEY_BOOTLOADER] == BOOTLOADER_MCUBOOT:
-        _mcuboot_to_code()
+        _mcuboot_to_code(
+            config.get(CONF_FRAMEWORK, {}).get(CONF_ADVANCED, {}).get(CONF_SIGNING_KEY)
+        )
     elif config[CONF_BOARD] == _BOARD:
         zephyr_add_overlay(_APP_CHOSEN_OVERLAY + _CORE_FLASH_OVERLAY)
     if config[CONF_BOARD] == _BOARD and CONF_WIFI in CORE.config:
@@ -289,10 +378,15 @@ def to_code(config: ConfigType) -> None:
         zephyr_add_prj_conf_min("HEAP_MEM_POOL_SIZE", 32 * 1024)
 
 
-def _mcuboot_to_code() -> None:
+def _mcuboot_to_code(signing_key: Path | None) -> None:
     zephyr_add_sysbuild_conf("BOOTLOADER_MCUBOOT", True)
     # sysbuild's own BOOT_SIGNATURE_TYPE choice overrides a per-image setting.
     zephyr_add_sysbuild_conf("BOOT_SIGNATURE_TYPE_ECDSA_P256", True)
+    if signing_key is not None:
+        # Absolute, so neither MCUboot's nor the app's build resolves it elsewhere
+        zephyr_add_sysbuild_conf(
+            "BOOT_SIGNATURE_KEY_FILE", Path(signing_key).as_posix()
+        )
     zephyr_add_overlay(_APP_CHOSEN_OVERLAY + _MCUBOOT_FLASH_OVERLAY)
     zephyr_add_overlay(_MCUBOOT_FLASH_OVERLAY, image="mcuboot")
     zephyr_add_prj_conf(
@@ -312,4 +406,52 @@ def _mcuboot_to_code() -> None:
     # not MCUboot, limits the signed image (see check_mcuboot_swap_limit()).
     zephyr_add_prj_conf(
         "MCUBOOT_EXTRA_IMGTOOL_ARGS", f"--max-sectors {_MCUBOOT_MAX_SECTORS}"
+    )
+
+
+def check_signing_key(build_dir: Path, signing_key: Path | None) -> None:
+    """Fail unless sysbuild, MCUboot and the app's signing all used one key, and it
+    is the configured signing_key; without one (insecure_development_key), warn
+    which key it was."""
+    used = {}
+    for relpath, symbol in _KEY_FILE_CONFIGS:
+        config_file = build_dir / relpath
+        if (value := _kconfig_string(config_file, symbol)) is None:
+            raise EsphomeError(
+                f"Cannot verify the MCUboot key: no {symbol} in {config_file}"
+            )
+        used[symbol] = Path(value)
+    keys = set(used.values())
+    if len(keys) != 1:
+        raise EsphomeError(
+            "MCUboot and the app were built with different keys: "
+            + ", ".join(f"{symbol}={key}" for symbol, key in used.items())
+        )
+    (key,) = keys
+    if signing_key is None:
+        _LOGGER.warning("Signed with the insecure development key %s", key)
+    elif key != Path(signing_key):
+        raise EsphomeError(
+            f"The build signed with {key}, not the configured '{CONF_SIGNING_KEY}' "
+            f"{signing_key}"
+        )
+
+
+def _kconfig_string(config_file: Path, symbol: str) -> str | None:
+    if not config_file.is_file():
+        return None
+    prefix = f"{symbol}="
+    for line in config_file.read_text(encoding="utf-8").splitlines():
+        if line.startswith(prefix):
+            return line[len(prefix) :].strip().strip('"')
+    return None
+
+
+def post_build(python_bin: Path, west_env: dict) -> None:
+    """Check the MCUboot signing key the build used."""
+    if zephyr_data()[KEY_BOOTLOADER] != BOOTLOADER_MCUBOOT:
+        return
+    advanced = CORE.config[PLATFORM_INFINEON][CONF_FRAMEWORK][CONF_ADVANCED]
+    check_signing_key(
+        CORE.relative_build_path(".west_build"), advanced.get(CONF_SIGNING_KEY)
     )

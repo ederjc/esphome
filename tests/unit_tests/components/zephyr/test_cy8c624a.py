@@ -8,11 +8,13 @@ from unittest.mock import patch
 
 import pytest
 
+from esphome import config_validation as cv
 from esphome.components.infineon.zephyr_variants import VARIANT_MODULES, cy8c624a
 from esphome.components.zephyr import HexValue, zephyr_config_schema
 from esphome.components.zephyr.const import (
     BOOTLOADER_MCUBOOT,
     CONF_BOOTLOADER,
+    CONF_KCONFIG_OPTIONS,
     KEY_BOOTLOADER,
     KEY_OVERLAY,
     KEY_PRJ_CONF,
@@ -29,7 +31,7 @@ from esphome.const import (
     KEY_TARGET_PLATFORM,
     PLATFORM_INFINEON,
 )
-from esphome.core import CORE
+from esphome.core import CORE, EsphomeError
 from tests.unit_tests.components.zephyr.zephyr_state import (
     empty_zephyr_data,
     minimal_variant_config,
@@ -48,26 +50,135 @@ def _state(tmp_path: Path, bootloader: str) -> None:
     CORE.config_path = tmp_path / "test.yaml"
 
 
-def _to_code(tmp_path: Path, bootloader: str, ota: bool = True) -> dict[str, Any]:
+def _to_code(
+    tmp_path: Path, bootloader: str, ota: bool = True, advanced: dict | None = None
+) -> dict[str, Any]:
     _state(tmp_path, bootloader)
     CORE.config = {CONF_OTA: [{}]} if ota else {}
+    config = {CONF_BOARD: _BOARD, CONF_FRAMEWORK: {CONF_ADVANCED: advanced or {}}}
     with patch.object(cy8c624a.cg, "add_define"):
-        cy8c624a.to_code({CONF_BOARD: _BOARD})
+        cy8c624a.to_code(config)
     return CORE.data[KEY_ZEPHYR]
+
+
+def _schema(tmp_path: Path, advanced: dict, kconfig: dict | None = None) -> None:
+    CORE.data[KEY_CORE] = {}
+    config = minimal_variant_config("CY8C624A", tmp_path)
+    config[CONF_FRAMEWORK][CONF_ADVANCED] = advanced
+    if kconfig is not None:
+        config[CONF_FRAMEWORK][CONF_KCONFIG_OPTIONS] = kconfig
+    zephyr_config_schema(config, VARIANT_MODULES, PLATFORM_INFINEON)
+
+
+_MCUBOOT = {CONF_BOOTLOADER: BOOTLOADER_MCUBOOT}
+_DEV_KEY = {**_MCUBOOT, cy8c624a.CONF_INSECURE_DEVELOPMENT_KEY: True}
 
 
 @pytest.mark.parametrize(
     ("advanced", "expected"),
-    [({}, ""), ({CONF_BOOTLOADER: BOOTLOADER_MCUBOOT}, BOOTLOADER_MCUBOOT)],
+    [({}, ""), (_DEV_KEY, BOOTLOADER_MCUBOOT)],
 )
 def test_config_schema_makes_mcuboot_opt_in(
     tmp_path: Path, advanced: dict[str, str], expected: str
 ) -> None:
-    CORE.data[KEY_CORE] = {}
-    config = minimal_variant_config("CY8C624A", tmp_path)
-    config[CONF_FRAMEWORK][CONF_ADVANCED] = advanced
-    zephyr_config_schema(config, VARIANT_MODULES, PLATFORM_INFINEON)
+    _schema(tmp_path, advanced)
     assert CORE.data[KEY_ZEPHYR][KEY_BOOTLOADER] == expected
+
+
+def test_mcuboot_requires_a_signing_key(tmp_path: Path) -> None:
+    with pytest.raises(cv.Invalid, match="MCUboot needs 'signing_key'"):
+        _schema(tmp_path, dict(_MCUBOOT))
+
+
+def test_mcuboot_accepts_a_signing_key(tmp_path: Path) -> None:
+    (tmp_path / "signing.pem").write_text("not a key", encoding="utf-8")
+    _schema(tmp_path, {**_MCUBOOT, cy8c624a.CONF_SIGNING_KEY: "signing.pem"})
+    assert CORE.data[KEY_ZEPHYR][KEY_BOOTLOADER] == BOOTLOADER_MCUBOOT
+
+
+def test_development_key_opt_in_warns(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    _schema(tmp_path, dict(_DEV_KEY))
+    assert "anyone can sign firmware" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("advanced", "kconfig", "match"),
+    [
+        (
+            {**_DEV_KEY, cy8c624a.CONF_SIGNING_KEY: "signing.pem"},
+            None,
+            "exclude each other",
+        ),
+        ({cy8c624a.CONF_SIGNING_KEY: "signing.pem"}, None, "requires 'bootloader"),
+        ({cy8c624a.CONF_INSECURE_DEVELOPMENT_KEY: True}, None, "requires 'bootloader"),
+        (_DEV_KEY, {"SB_CONFIG_BOOT_SIGNATURE_KEY_FILE": "k.pem"}, "instead of"),
+        (_DEV_KEY, {"CONFIG_MCUBOOT_SIGNATURE_KEY_FILE": "k.pem"}, "instead of"),
+        (_DEV_KEY, {"mcuboot": {"BOOT_SIGNATURE_KEY_FILE": "k.pem"}}, "instead of"),
+    ],
+)
+def test_signing_key_misconfigurations(
+    tmp_path: Path, advanced: dict, kconfig: dict | None, match: str
+) -> None:
+    (tmp_path / "signing.pem").write_text("not a key", encoding="utf-8")
+    with pytest.raises(cv.Invalid, match=match):
+        _schema(tmp_path, dict(advanced), kconfig)
+
+
+def test_signing_key_reaches_sysbuild(tmp_path: Path) -> None:
+    key = tmp_path / "signing.pem"
+    data = _to_code(
+        tmp_path, BOOTLOADER_MCUBOOT, advanced={cy8c624a.CONF_SIGNING_KEY: key}
+    )
+    assert data[KEY_SYSBUILD_CONF]["SB_CONFIG_BOOT_SIGNATURE_KEY_FILE"] == (
+        key.as_posix(),
+        True,
+    )
+
+
+def _key_configs(tmp_path: Path, *keys: str) -> Path:
+    for (relpath, symbol), key in zip(cy8c624a._KEY_FILE_CONFIGS, keys, strict=True):
+        config = tmp_path / relpath
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(f'CONFIG_X=y\n{symbol}="{key}"\n', encoding="utf-8")
+    return tmp_path
+
+
+def test_check_signing_key_accepts_the_configured_key(tmp_path: Path) -> None:
+    build = _key_configs(tmp_path, "/k/signing.pem", "/k/signing.pem", "/k/signing.pem")
+    cy8c624a.check_signing_key(build, Path("/k/signing.pem"))
+
+
+def test_check_signing_key_reports_the_development_key(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    dev = "/mcuboot/root-ec-p256.pem"
+    cy8c624a.check_signing_key(_key_configs(tmp_path, dev, dev, dev), None)
+    assert f"insecure development key {dev}" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("keys", "match"),
+    [
+        (("/k/a.pem", "/k/a.pem", "/k/a.pem"), "not the configured"),
+        (("/k/signing.pem", "/k/a.pem", "/k/signing.pem"), "different keys"),
+    ],
+)
+def test_check_signing_key_rejects_another_key(
+    tmp_path: Path, keys: tuple[str, ...], match: str
+) -> None:
+    with pytest.raises(EsphomeError, match=match):
+        cy8c624a.check_signing_key(
+            _key_configs(tmp_path, *keys), Path("/k/signing.pem")
+        )
+
+
+def test_check_signing_key_needs_every_config(tmp_path: Path) -> None:
+    build = _key_configs(tmp_path, "/k/s.pem", "/k/s.pem", "/k/s.pem")
+    (build / "mcuboot/zephyr/.config").unlink()
+    with pytest.raises(EsphomeError, match="CONFIG_BOOT_SIGNATURE_KEY_FILE"):
+        cy8c624a.check_signing_key(build, Path("/k/s.pem"))
 
 
 def test_without_mcuboot_the_app_owns_the_flash(tmp_path: Path) -> None:
