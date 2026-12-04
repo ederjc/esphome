@@ -43,6 +43,8 @@ FIFO_SAMPLES = 8192 * 2
 REGISTER_WRITE_FLAG = 1 << 24
 FLOAT32_MIN_NORMAL = float.fromhex("0x1p-126")
 FLOAT32_MAX = float.fromhex("0x1.fffffep127")
+# The scheduler reserves 0xFFFFFFFF ms as "never"; bound the latch well below it.
+MAX_PRESENCE_TIMEOUT = cv.TimePeriod(hours=24)
 RANGE_PROCESSING_KEYS = (
     CONF_SAMPLE_RATE_HZ,
     CONF_CHIRP_SLOPE_HZ_S,
@@ -132,6 +134,11 @@ def validate_register_list(value: list[int]) -> list[int]:
     if not value:
         raise cv.Invalid("The register list must not be empty")
     return [validate_register_word(word) for word in value]
+
+
+validate_presence_timeout = cv.All(
+    cv.positive_time_period_milliseconds, cv.Range(max=MAX_PRESENCE_TIMEOUT)
+)
 
 
 def _range_bins(config: ConfigType) -> tuple[float, int, int]:
@@ -304,7 +311,7 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_MIN_RANGE_M): cv.positive_float,
             cv.Optional(CONF_MAX_RANGE_M): cv.positive_float,
             cv.Optional(CONF_MOTION_THRESHOLD): cv.positive_float,
-            cv.Optional(CONF_PRESENCE_TIMEOUT): cv.positive_time_period_milliseconds,
+            cv.Optional(CONF_PRESENCE_TIMEOUT): validate_presence_timeout,
         }
     )
     .extend(cv.polling_component_schema("2s"))

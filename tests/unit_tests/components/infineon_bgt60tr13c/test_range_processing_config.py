@@ -16,6 +16,7 @@ from esphome.components.infineon_bgt60tr13c import (
     CONF_SAMPLE_RATE_HZ,
     _range_bins,
     _validate_acquisition,
+    validate_presence_timeout,
 )
 import esphome.config_validation as cv
 
@@ -111,3 +112,16 @@ def test_range_processing_rejects_unsupported_geometry(
     config[key] = value
     with pytest.raises(cv.Invalid, match=message):
         _validate_acquisition(config)
+
+
+@pytest.mark.parametrize("value", ["0ms", "24h", "86400000ms"])
+def test_presence_timeout_accepts_up_to_one_day(value: str) -> None:
+    assert validate_presence_timeout(value) == cv.positive_time_period_milliseconds(
+        value
+    )
+
+
+@pytest.mark.parametrize("value", ["86400001ms", "4294967295ms", "4294967296ms"])
+def test_presence_timeout_rejects_scheduler_sentinel_and_overflow(value: str) -> None:
+    with pytest.raises(cv.Invalid, match="at most 24h"):
+        validate_presence_timeout(value)

@@ -68,6 +68,8 @@ The strongest bin whose RMS complex change exceeds `motion_threshold` publishes
 `distance`; `range_motion` publishes that change in ADC LSB. `presence` stays
 on and `distance` retains its last reading for `presence_timeout` after the last
 detected motion. At expiry `presence` turns off and `distance` is unavailable.
+`presence_timeout` defaults to 5 s and must be at most 24 h; longer values would
+approach the scheduler's 32-bit "never run" sentinel.
 Range is estimated as
 `c * bin * sample_rate_hz / (2 * chirp_slope_hz_s * samples_per_chirp)`.
 
