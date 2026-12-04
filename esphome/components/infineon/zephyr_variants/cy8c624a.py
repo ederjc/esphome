@@ -307,7 +307,9 @@ def _mcuboot_to_code() -> None:
     if CORE.config.get(CONF_OTA):
         # Stage uploads one logical sector into slot 1, where MCUboot expects them.
         zephyr_add_prj_conf("IMG_CUSTOM_SECTOR_SIZE", _MCUBOOT_LOGICAL_SECTOR)
-    # imgtool otherwise checks the image against a 128-sector trailer.
+    # imgtool otherwise checks the image against a 128-sector trailer. It still
+    # counts three status writes per sector where offset swap needs two, so it,
+    # not MCUboot, limits the signed image (see check_mcuboot_swap_limit()).
     zephyr_add_prj_conf(
         "MCUBOOT_EXTRA_IMGTOOL_ARGS", f"--max-sectors {_MCUBOOT_MAX_SECTORS}"
     )

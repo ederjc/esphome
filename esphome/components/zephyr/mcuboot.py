@@ -13,6 +13,7 @@ time on every platform, not just Zephyr.
 from itertools import pairwise
 import logging
 from pathlib import Path
+import shlex
 
 from esphome.components.ota import CONF_SWAP_METHOD, reject_swap_method_off_zephyr
 import esphome.config_validation as cv
@@ -39,6 +40,10 @@ _BOOT_MAGIC_SZ = 16
 _BOOT_DEFAULT_MAX_ALIGN = 8
 _BOOT_DEFAULT_MAX_IMG_SECTORS = 128
 _BOOT_STATUS_STATE_COUNT = {"scratch": 3, "move": 3, "offset": 2}
+# imgtool's check_trailer() (scripts/imgtool/image.py) always reserves three status
+# writes per sector, whatever the swap method
+_IMGTOOL_STATUS_STATE_COUNT = 3
+_IMGTOOL_ALIGNMENTS = frozenset({1, 2, 4, 8, 16, 32, 64, 128, 256, 512})
 
 
 def validate_swap_method(config: ConfigType) -> ConfigType:
@@ -140,6 +145,56 @@ def _mcuboot_swap_limit(
     trailer_in_first_sector = first_trailer_sector_end - trailer_off
     padding = max(0, status_entry + trailer_info - trailer_in_first_sector)
     return trailer_off - padding
+
+
+def _imgtool_args(uploader: dict[str, str]) -> dict[str, str | bool]:
+    """Options from the application's CONFIG_MCUBOOT_EXTRA_IMGTOOL_ARGS."""
+    value = uploader.get("CONFIG_MCUBOOT_EXTRA_IMGTOOL_ARGS", "")
+    if len(value) >= 2 and value[0] == value[-1] == '"':
+        value = value[1:-1].replace('\\"', '"').replace("\\\\", "\\")
+    options: dict[str, str | bool] = {}
+    args = shlex.split(value)
+    for index, arg in enumerate(args):
+        name, sep, inline = arg.partition("=")
+        name = {"-M": "--max-sectors"}.get(name, name)
+        if name == "--overwrite-only":
+            options[name] = True
+        elif name in ("--max-sectors", "--max-align", "--align"):
+            if sep:
+                options[name] = inline
+            elif index + 1 < len(args):
+                options[name] = args[index + 1]
+    return options
+
+
+def _imgtool_signing_limit(
+    uploader: dict[str, str], slot_size: int, write_size: int
+) -> int | None:
+    """The largest signed image imgtool accepts for the slot Zephyr signs against.
+
+    Zephyr signs swap images with --slot-size set to slot 1 and --align set to the
+    flash write size. imgtool then fails any image whose size plus its trailer
+    estimate exceeds the slot. That estimate always counts three status writes per
+    sector, so for offset swap it is larger than MCUboot's own trailer and imgtool,
+    not MCUboot, sets the limit. Encryption keys are not counted.
+    """
+    try:
+        options = _imgtool_args(uploader)
+        align = int(options.get("--align", write_size))
+        max_sectors = int(options.get("--max-sectors", _BOOT_DEFAULT_MAX_IMG_SECTORS))
+        max_align = int(options.get("--max-align", max(_BOOT_DEFAULT_MAX_ALIGN, align)))
+    except ValueError as err:
+        raise EsphomeError(
+            "Cannot verify the MCUboot signing limit: "
+            f"CONFIG_MCUBOOT_EXTRA_IMGTOOL_ARGS is invalid ({err})."
+        ) from err
+    if align not in _IMGTOOL_ALIGNMENTS:
+        return None  # imgtool rejects the alignment itself
+    magic = _align_up(_BOOT_MAGIC_SZ, max_align)
+    if options.get("--overwrite-only"):
+        return slot_size - (2 * max_align + magic)
+    status = max_sectors * _IMGTOOL_STATUS_STATE_COUNT * align
+    return slot_size - (status + 4 * max_align + magic)
 
 
 def _read_kconfig(path: Path) -> dict[str, str]:
@@ -380,6 +435,8 @@ def check_mcuboot_swap_limit(build_dir: Path, image: Path) -> None:
     (CONFIG_MCUBOOT_LOGICAL_SECTOR_SIZE), the slot layout, sector count and write
     alignment the bootloader and the application's image manager each build with
     must also agree, or the upload starts at a sector MCUboot doesn't expect.
+    The reported limit is also never above what imgtool signs, so a build that
+    fits it doesn't fail at signing.
     """
     mcuboot_dir = build_dir / "mcuboot"
     config_path = mcuboot_dir / "zephyr" / ".config"
@@ -436,20 +493,30 @@ def check_mcuboot_swap_limit(build_dir: Path, image: Path) -> None:
                 _geometry_value(config, "CONFIG_MCUBOOT_BOOT_MAX_ALIGN"),
                 _BOOT_DEFAULT_MAX_ALIGN,
             )
+        limit = _mcuboot_swap_limit(
+            method, max_sectors=max_sectors, max_align=max_align, **layout
+        )
+        limit_reason = "MCUboot can only swap in"
+        signing_limit = _imgtool_signing_limit(
+            uploader, layout["slot1"], layout["write_size"]
+        )
     except EsphomeError:
         image.unlink(missing_ok=True)
         raise
-
-    limit = _mcuboot_swap_limit(
-        method, max_sectors=max_sectors, max_align=max_align, **layout
-    )
+    if signing_limit is not None and signing_limit < limit:
+        limit = signing_limit
+        limit_reason = "imgtool can only sign"
     size = image.stat().st_size
     if size > limit:
         # As nrf52, which never copies an oversized image: nothing to send by mistake
         image.unlink()
         raise EsphomeError(
-            f"The application image is {size} bytes, but MCUboot can only swap in "
+            f"The application image is {size} bytes, but {limit_reason} "
             f"{limit} bytes on this board. Remove at least {size - limit} bytes, for "
             "example by leaving out components or lowering the log level."
         )
-    _LOGGER.info("Application image: %d of %d bytes MCUboot can swap in", size, limit)
+    _LOGGER.info(
+        "Application image: %d of %d bytes that can be signed and swapped in",
+        size,
+        limit,
+    )

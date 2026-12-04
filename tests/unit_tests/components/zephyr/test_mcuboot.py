@@ -274,7 +274,11 @@ _LOGICAL_APP = (
     "CONFIG_MCUBOOT_IMG_MANAGER=y\n"
     "CONFIG_IMG_CUSTOM_SECTOR_SIZE=16384\n"
     "CONFIG_MCUBOOT_BOOT_MAX_ALIGN=512\n"
+    'CONFIG_MCUBOOT_EXTRA_IMGTOOL_ARGS="--max-sectors 58"\n'
 )
+# imgtool sign --slot-size 0xE8000 --align 512 --max-sectors 58: three 512-byte
+# status writes for each of 58 sectors, four 512-byte flags and the aligned magic
+_PSOC6_SIGNABLE = 0xE8000 - (58 * 3 * 512 + 4 * 512 + 512)
 
 
 def _psoc6_logical_edt() -> _Edt:
@@ -303,18 +307,43 @@ def _uploader_config(tmp_path: Path, text: str, edt: _Edt | None = None) -> None
     )
 
 
-@pytest.mark.parametrize("size", [0xD4000, 0xD4001])
+def test_psoc6_imgtool_limit_is_below_the_mcuboot_limit() -> None:
+    """Offset swap needs two status writes per sector, but imgtool reserves three."""
+    mcuboot_limit = _mcuboot_swap_limit(
+        "offset", 0xE4000, 0xE8000, 0x4000, 512, 58, 512
+    )
+    assert mcuboot_limit == 868_352
+    assert _PSOC6_SIGNABLE == 858_624 < mcuboot_limit
+
+
+@pytest.mark.parametrize("size", [_PSOC6_SIGNABLE, _PSOC6_SIGNABLE + 1])
 def test_logical_offset_signed_capacity(tmp_path: Path, size: int) -> None:
     image = _mcuboot_build(tmp_path, _LOGICAL_BOOT, size)
     _mcuboot_dir(tmp_path, _psoc6_logical_edt())
     _uploader_config(tmp_path, _LOGICAL_APP)
     with patch(_LOAD_EDTLIB):
-        if size == 0xD4000:
+        if size == _PSOC6_SIGNABLE:
             check_mcuboot_swap_limit(tmp_path, image)
         else:
-            with pytest.raises(EsphomeError, match="can only swap in 868352 bytes"):
+            with pytest.raises(
+                EsphomeError, match="imgtool can only sign 858624 bytes"
+            ):
                 check_mcuboot_swap_limit(tmp_path, image)
-    assert image.is_file() is (size == 0xD4000)
+    assert image.is_file() is (size == _PSOC6_SIGNABLE)
+
+
+@pytest.mark.parametrize(
+    ("args", "limit"),
+    [
+        ("", 0xE8000 - (128 * 3 * 512 + 4 * 512 + 512)),
+        ('"--max-sectors=58"', _PSOC6_SIGNABLE),
+        ('"-M 58 --max-align 1024"', 0xE8000 - (58 * 3 * 512 + 4 * 1024 + 1024)),
+        ('"--overwrite-only"', 0xE8000 - (2 * 512 + 512)),
+    ],
+)
+def test_imgtool_signing_limit(args: str, limit: int) -> None:
+    uploader = {"CONFIG_MCUBOOT_EXTRA_IMGTOOL_ARGS": args} if args else {}
+    assert mcuboot._imgtool_signing_limit(uploader, 0xE8000, 512) == limit
 
 
 @pytest.mark.parametrize(
