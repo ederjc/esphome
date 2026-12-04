@@ -12,6 +12,9 @@ Zephyr backend and mainline Zephyr (4.5.0 or later). The YAML platform is
 - See [BMM350 topology and verification](BMM350.md) for the portable magnetometer
   component and credential-free board fixture.
 
+- See [ADC and PWM](ADC_PWM.md) for the SAR ADC pins, range and the
+  PWM driver blocker.
+
 - See the [bounded stereo PDM implementation](zephyr-pdm-v1/README.md) for the
   separate Zephyr PDMv1 patch, credential-free fixture and remaining bench gate.
 
