@@ -99,6 +99,7 @@ from .dts_lookup import (  # noqa: F401
     board_has_cpu_freq_pstates,
     board_has_pm_states,
     get_can_controller_labels,
+    get_enabled_pinmux_users,
     get_pinctrl_group_property,
     get_pinctrl_states,
     normalize_dts_label,

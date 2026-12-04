@@ -194,6 +194,27 @@ def get_pinctrl_group_property(
     return None
 
 
+def get_enabled_pinmux_users(board: str) -> list[tuple[tuple[str, ...], int]]:
+    """Return (node labels, pinmux cell) for every `pinmux` value in the pinctrl
+    states of every enabled, labeled node. The cell is the family's own encoding,
+    which the caller decodes. Looks at each state's conf node and its group
+    children, since vendors put `pinmux` on either."""
+    edt = _get_edt(board)
+    users: list[tuple[tuple[str, ...], int]] = []
+    for node in _iter_nodes(edt):
+        if node.status != "okay" or not node.labels or not node.pinctrls:
+            continue
+        for pinctrl in node.pinctrls:
+            for conf_node in pinctrl.conf_nodes:
+                for holder in (conf_node, *conf_node.children.values()):
+                    prop = holder.props.get("pinmux")
+                    if prop is None:
+                        continue
+                    values = prop.val if isinstance(prop.val, list) else [prop.val]
+                    users.extend((tuple(node.labels), value) for value in values)
+    return users
+
+
 def get_watchdog_node_label(board: str) -> tuple[str | None, bool]:
     """``(label, already_working)`` for the board's watchdog: the node its watchdog0
     alias names, even if disabled, or else a node whose binding is in Zephyr's
