@@ -1,7 +1,10 @@
 #pragma once
 
-#ifdef USE_ZEPHYR
+// Guarded by the tracker's own define, not USE_ZEPHYR: the host C++ unit tests
+// build this state machine against a fake bt_host.
+#ifdef USE_ZEPHYR_BLE_TRACKER
 
+#include "bt_host.h"
 #include "esphome/components/ble_device_base/ble_device.h"
 #include "esphome/components/ble_device_base/ble_hub.h"
 #include "esphome/components/ble_device_base/scan_response_merger.h"
@@ -15,17 +18,6 @@
 #endif
 
 namespace esphome::zephyr_ble_tracker {
-
-/// One advertising report, copied out of the Bluetooth host's RX context into
-/// a kernel message queue; trivially copyable by design.
-struct ScanReport {
-  uint8_t mac[MAC_ADDRESS_SIZE];  // LSB first, as bt_addr_t stores it
-  int8_t rssi;
-  uint8_t addr_type;  // Core spec value; bt_addr_le_t.type uses the same encoding
-  uint8_t adv_type;   // BT_GAP_ADV_TYPE_* (legacy advertising PDU types)
-  uint8_t data_len;
-  uint8_t data[31];  // legacy advertising payload limit
-};
 
 class ZephyrBLETracker : public Component
 #ifdef USE_OTA_STATE_LISTENER
@@ -55,12 +47,16 @@ class ZephyrBLETracker : public Component
   void set_configured_continuous(bool scan_continuous) {
     this->configured_continuous_ = scan_continuous;
     this->scan_continuous_ = scan_continuous;
+    this->scan_requested_ = scan_continuous;
   }
   bool scan_continuous() const { return this->scan_continuous_; }
   bool configured_continuous() const { return this->configured_continuous_; }
 
   // ---- Public scan control ----
   // Mirrors esp32_ble_tracker: set_scan_continuous() + start_scan() / stop_scan().
+  // Called while an advertisement is being dispatched (from on_ble_advertise
+  // and other consumers), start/stop/mode requests take effect on the scan
+  // intent at once and on the controller right after that dispatch returns.
   void start_scan();
   void stop_scan();
   // Re-anchors the one-shot duration clock only (bk72xx parity); no-op while idle.
@@ -84,12 +80,24 @@ class ZephyrBLETracker : public Component
   bool scan_active() { return this->scan_active_; }
   bool request_scan_mode(bool active);
 
+  /// Reports delivered per loop() pass; the loop asks for another pass while
+  /// more are queued, so Wi-Fi, API and timers run in between.
+  static constexpr uint32_t REPORTS_PER_LOOP = 8;
+
  protected:
   void start_scan_();
   bool controller_scan_start_();
+  // Stops the controller scan, then ends the scan period as scan_stopped_().
   void stop_scan_();
+  // Marks the controller scan stopped: drops queued reports, fires on_scan_end, parks if idle.
+  void scan_stopped_();
   void fire_scan_end_();
-  // Moves every queued report onto the main loop's merger/dispatcher.
+  // Disables loop() when nothing is scanning, requested or deferred.
+  void park_if_idle_();
+  bool has_deferred_() const { return this->deferred_stop_ || this->deferred_start_ || this->deferred_mode_; }
+  // Applies scan control requested during a dispatch, in request order.
+  void apply_deferred_();
+  // Delivers up to REPORTS_PER_LOOP queued reports to the merger/dispatcher.
   void drain_reports_();
   void handle_report_(const ScanReport &report);
   // Starts (once) the thread that runs the blocking bt_enable().
@@ -106,14 +114,24 @@ class ZephyrBLETracker : public Component
   uint32_t scan_period_start_{0};        // continuous-mode on_scan_end period clock
   uint32_t scan_start_time_{0};          // one-shot duration clock
   uint32_t dropped_reports_{0};          // reports lost to a full queue in this scan period
-  // Bit-packed; scan_continuous_ stays a plain bool because the merger binds its address.
-  bool scan_running_ : 1 {false};
+  // Bit-packed; scan_continuous_ and dispatching_ stay plain bools because their address is taken.
+  bool scan_running_ : 1 {false};  // controller state: a bt_le_scan_start() succeeded and was not stopped
+  // Intent: scanning is wanted (continuous, or a one-shot not yet finished),
+  // whatever the controller is doing. loop() only (re)starts the controller while set.
+  bool scan_requested_ : 1 {true};
   bool pending_start_ : 1 {false};      // start_scan() latched before setup() or while the stack is not ready
   bool last_start_failed_ : 1 {false};  // last controller start failed; gates the public start_scan() floor
   bool scan_active_ : 1 {true};
   bool configured_continuous_ : 1 {true};  // YAML scan_parameters.continuous; runtime stop_scan() must not lose it
   bool enable_reported_ : 1 {false};       // a failed bt_enable() has been logged
+  // Controller work requested while dispatching_, applied by apply_deferred_().
+  bool deferred_stop_ : 1 {false};
+  bool deferred_start_ : 1 {false};
+  bool deferred_mode_ : 1 {false};
+  bool deferred_mode_active_ : 1 {false};
   bool scan_continuous_{true};
+  // Set while advertisements are delivered to consumers, whose automations may call back into scan control.
+  bool dispatching_{false};
 #ifdef USE_OTA_STATE_LISTENER
   // Resume intent for a failed/aborted OTA (rp2_ble_tracker semantics).
   bool scan_continuous_before_ota_ : 1 {false};
@@ -129,4 +147,4 @@ class ZephyrBLETracker : public Component
 
 }  // namespace esphome::zephyr_ble_tracker
 
-#endif  // USE_ZEPHYR
+#endif  // USE_ZEPHYR_BLE_TRACKER
