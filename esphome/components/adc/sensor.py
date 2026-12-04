@@ -722,46 +722,6 @@ async def to_code(config: ConfigType) -> None:
         )
 
 
-def _zephyr_uart_labels_in_use() -> set[str]:
-    """Devicetree labels of the UARTs that logger and uart enable."""
-    ports = [uart_config.get("port") for uart_config in CORE.config.get("uart") or []]
-    if logger_config := CORE.config.get("logger"):
-        ports.append(logger_config.get("hardware_uart"))
-    static_labels = zephyr_variant().uart_node_labels
-    labels = set()
-    for port in ports:
-        if not isinstance(port, str):
-            continue
-        if port.startswith("&"):
-            labels.add(port[1:])
-        elif port in static_labels:
-            labels.add(static_labels[port])
-    return labels
-
-
-def _psoc6_release_board_pin(pin_num: int) -> list[str]:
-    """Return the enabled board nodes whose pinctrl claims pin_num, so the ADC can
-    disable them. On cy8ckit_062s2_ai, SCB1's UART owns P10.0 and P10.1. A UART
-    that logger or uart uses is an error instead: it would drive the pin."""
-    from esphome.components.zephyr import get_enabled_pinmux_users  # noqa: PLC0415
-
-    port, pin = divmod(pin_num, zephyr_variant().gpio_port_width)
-    labels: list[str] = []
-    in_use = _zephyr_uart_labels_in_use()
-    for node_labels, pinmux in get_enabled_pinmux_users(zephyr_data()[KEY_BOARD]):
-        # DT_CAT1_PINMUX(port, pin, hsiom): port in bits 7:0, pin in bits 15:8.
-        if (pinmux & 0xFF, (pinmux >> 8) & 0xFF) != (port, pin):
-            continue
-        if conflict := in_use.intersection(node_labels):
-            raise EsphomeError(
-                f"ADC pin P{port}.{pin} is also used by '{min(conflict)}'; "
-                "choose another ADC pin or UART"
-            )
-        if node_labels[0] not in labels:
-            labels.append(node_labels[0])
-    return labels
-
-
 def _psoc6_adc_devicetree(pin_num: int) -> int:
     """Add the PSoC 6 SAR channel node for pin_num and return its channel number.
 
@@ -775,7 +735,11 @@ def _psoc6_adc_devicetree(pin_num: int) -> int:
             f"Pin {pin_num} is not a valid ADC pin on {zephyr_variant_name()}"
         )
     channel_reg = channel_map[pin_num]
-    for label in _psoc6_release_board_pin(pin_num):
+    from esphome.components.infineon.zephyr_variants.infineon_psoc6_family import (  # noqa: PLC0415
+        release_board_pin,
+    )
+
+    for label in release_board_pin(pin_num, "ADC"):
         zephyr_add_overlay(f'&{label} {{ status = "disabled"; }};')
     zephyr_add_overlay(
         f"""
