@@ -266,6 +266,9 @@ class ZephyrData(TypedDict):
     runner: NotRequired[str | None]
     # RTT channel -> its user ("logger", "uart 'id'"), claimed by rtt.enable_rtt_node()
     rtt_channels: NotRequired[dict[int, str]]
+    # Label of the devicetree RTC behind the rtc alias once zephyr_require_rtc() ran,
+    # "" when the board's enabled alias target has none
+    rtc_label: NotRequired[str | None]
 
 
 def zephyr_set_core_data(config: ConfigType) -> None:
@@ -1092,6 +1095,32 @@ def _watchdog_to_code(config: ConfigType) -> None:
         # Identifies the stalled thread on the console from the watchdog callback (see
         # hal.cpp) -- without THREAD_NAME, k_thread_name_get() just returns NULL.
         zephyr_add_prj_conf("THREAD_NAME", True)
+
+
+def zephyr_require_rtc(feature: str) -> None:
+    """Build the Zephyr RTC driver for `feature` and make DT_ALIAS(rtc) name an
+    enabled devicetree RTC, or raise if the board has none. Call from to_code(): the
+    lookup reads the board devicetree."""
+    data = zephyr_data()
+    if data.get("rtc_label") is None:
+        from .dts_lookup import get_rtc_node_label
+
+        board = data[KEY_BOARD]
+        label, already_working = get_rtc_node_label(board)
+        if not already_working and label is None:
+            raise EsphomeError(
+                f"{feature} needs a real-time clock in the devicetree of board "
+                f"'{board}' (an 'rtc' alias or a node with a Zephyr RTC binding), "
+                "but the selected Zephyr source describes none"
+            )
+        if not already_working:
+            zephyr_add_overlay(
+                f'&{label} {{ status = "okay"; }};\n'
+                f"/ {{ aliases {{ rtc = &{label}; }}; }};"
+            )
+        # An enabled alias target needs no label
+        data["rtc_label"] = label or ""
+    zephyr_add_prj_conf("RTC", True)
 
 
 @coroutine_with_priority(CoroPriority.FINAL)

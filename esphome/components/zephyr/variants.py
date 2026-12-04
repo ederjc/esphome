@@ -563,6 +563,7 @@ def set_variant_core_data(
     zephyr_data()[KEY_MODULE_REQUESTS] = {}
     zephyr_data()[KEY_MODULE_OVERRIDES] = {}
     zephyr_data()["rtt_channels"] = {}
+    zephyr_data()["rtc_label"] = None
     if prj_conf is not None:
         zephyr_data()[KEY_PRJ_CONF] = prj_conf
     if sysbuild_conf is not None:
