@@ -703,10 +703,101 @@ async def to_code(config: ConfigType) -> None:
                 }};
             """
         )
+    elif CORE.using_zephyr and zephyr_variant_family_name() == "infineon_psoc6":
+        zephyr_add_prj_conf("ADC", True)
+        channel_reg = _psoc6_adc_devicetree(config[CONF_PIN][CONF_NUMBER])
+        io_index = _next_zephyr_io_channel_index()
+        zephyr_add_user("io-channels", f"<&adc0 {channel_reg}>")
+        adc_id = ID(
+            f"{config[CONF_ID]}_adc_channel", is_declaration=True, type=adc_dt_spec
+        )
+        rhs = cg.RawExpression(
+            f"ADC_DT_SPEC_GET_BY_IDX(DT_PATH(zephyr_user), {io_index})"
+        )
+        adc = cg.new_Pvariable(adc_id, rhs)
+        cg.add(var.set_adc_channel(adc))
     elif CORE.using_zephyr:
         raise EsphomeError(
             f"ADC is not yet implemented for Zephyr variant '{zephyr_variant_name()}'"
         )
+
+
+def _zephyr_uart_labels_in_use() -> set[str]:
+    """Devicetree labels of the UARTs that logger and uart enable."""
+    ports = [uart_config.get("port") for uart_config in CORE.config.get("uart") or []]
+    if logger_config := CORE.config.get("logger"):
+        ports.append(logger_config.get("hardware_uart"))
+    static_labels = zephyr_variant().uart_node_labels
+    labels = set()
+    for port in ports:
+        if not isinstance(port, str):
+            continue
+        if port.startswith("&"):
+            labels.add(port[1:])
+        elif port in static_labels:
+            labels.add(static_labels[port])
+    return labels
+
+
+def _psoc6_release_board_pin(pin_num: int) -> list[str]:
+    """Return the enabled board nodes whose pinctrl claims pin_num, so the ADC can
+    disable them. On cy8ckit_062s2_ai, SCB1's UART owns P10.0 and P10.1. A UART
+    that logger or uart uses is an error instead: it would drive the pin."""
+    from esphome.components.zephyr import get_enabled_pinmux_users  # noqa: PLC0415
+
+    port, pin = divmod(pin_num, zephyr_variant().gpio_port_width)
+    labels: list[str] = []
+    in_use = _zephyr_uart_labels_in_use()
+    for node_labels, pinmux in get_enabled_pinmux_users(zephyr_data()[KEY_BOARD]):
+        # DT_CAT1_PINMUX(port, pin, hsiom): port in bits 7:0, pin in bits 15:8.
+        if (pinmux & 0xFF, (pinmux >> 8) & 0xFF) != (port, pin):
+            continue
+        if conflict := in_use.intersection(node_labels):
+            raise EsphomeError(
+                f"ADC pin P{port}.{pin} is also used by '{min(conflict)}'; "
+                "choose another ADC pin or UART"
+            )
+        if node_labels[0] not in labels:
+            labels.append(node_labels[0])
+    return labels
+
+
+def _psoc6_adc_devicetree(pin_num: int) -> int:
+    """Add the PSoC 6 SAR channel node for pin_num and return its channel number.
+
+    adc_infineon.c (cyhal SAR) accepts only ADC_GAIN_1, ADC_REF_INTERNAL and 12
+    bits. zephyr,input-positive is the pin index on the SARMUX port; the channel
+    slot reuses it, so one pin always maps to one channel node.
+    """
+    channel_map = zephyr_variant().adc1_channel_map
+    if pin_num not in channel_map:
+        raise EsphomeError(
+            f"Pin {pin_num} is not a valid ADC pin on {zephyr_variant_name()}"
+        )
+    channel_reg = channel_map[pin_num]
+    for label in _psoc6_release_board_pin(pin_num):
+        zephyr_add_overlay(f'&{label} {{ status = "disabled"; }};')
+    zephyr_add_overlay(
+        f"""
+            #include <zephyr/dt-bindings/adc/adc.h>
+
+            &adc0 {{
+                status = "okay";
+                #address-cells = <1>;
+                #size-cells = <0>;
+
+                channel@{channel_reg:x} {{
+                    reg = <{channel_reg}>;
+                    zephyr,gain = "ADC_GAIN_1";
+                    zephyr,reference = "ADC_REF_INTERNAL";
+                    zephyr,acquisition-time = <ADC_ACQ_TIME_DEFAULT>;
+                    zephyr,input-positive = <{channel_reg}>;
+                    zephyr,resolution = <12>;
+                }};
+            }};
+        """
+    )
+    return channel_reg
 
 
 FILTER_SOURCE_FILES = filter_source_files_from_platform(
@@ -724,6 +815,7 @@ FILTER_SOURCE_FILES = filter_source_files_from_platform(
         },
         "adc_sensor_zephyr.cpp": {
             PlatformFramework.ESP32_ZEPHYR,
+            PlatformFramework.INFINEON_ZEPHYR,
             PlatformFramework.NRF52_ZEPHYR,
             PlatformFramework.NRF_ZEPHYR,
             PlatformFramework.NXP_ZEPHYR,

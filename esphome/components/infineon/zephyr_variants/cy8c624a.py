@@ -46,6 +46,9 @@ VARIANT = ZephyrVariant(
     gpio_port_width=8,
     gpio_node_prefix="gpio_prt",
     uart_node_labels={"UART0": "scb5", "UART1": "scb1"},
+    # SAR ADC dedicated SARMUX pads P10.0-P10.7 (PASS_SARMUX_PADS<n>_PORT/PIN in the
+    # PDL gpio_psoc6_02_124_bga.h). The value is Zephyr's zephyr,input-positive.
+    adc1_channel_map={10 * 8 + pin: pin for pin in range(8)},
     watchdog_max_timeout_ms=6000,
     transports=frozenset({"wifi"}),
     transport_drivers={"wifi": ("WIFI_AIROC", "airoc_wifi")},

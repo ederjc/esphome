@@ -285,7 +285,15 @@ float ADCSensor::sample() {
     return val_mv;
   }
 
+#ifdef USE_ZEPHYR_VARIANT_FAMILY_INFINEON_PSOC6
+  // adc_infineon.c reports the 1.2 V bandgap as its reference, but measures
+  // single-ended inputs against VNEG = VREF, so full scale is 2 * VREF (PDL
+  // Cy_SAR_Init's default gain is 4096 counts per 2 * vrefMvValue).
+  err = adc_raw_to_millivolts(2 * adc_ref_internal(this->channel_->dev), this->channel_->channel_cfg.gain,
+                              this->channel_->resolution, &val_mv);
+#else
   err = adc_raw_to_millivolts_dt(this->channel_, &val_mv);
+#endif
   /* conversion to mV may not be supported, skip if not */
   if (err < 0) {
     ESP_LOGE(TAG, "Value in mV not available %s (%d)", this->channel_->dev->name, err);
