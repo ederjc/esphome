@@ -131,6 +131,7 @@ enum BMI270AuxDevice : uint8_t {
 class BMI270Component final : public motion::MotionComponent, public i2c::I2CDevice {
  public:
   void setup() override;
+  void update() override;
   void dump_config() override;
 
   void set_accel_range(BMI270AccelRange r) { this->accel_range_ = r; }

@@ -214,17 +214,21 @@ void BMI270Component::dump_config() {
   MotionComponent::dump_config();
 }
 
+void BMI270Component::update() {
+  // The first update runs right after setup, before the first conversion, when the data registers still read zero.
+  // Calibration reads update_data() directly and only needs the accelerometer, so it is not held back here.
+  if (!this->first_sample_ready_ && !this->is_failed()) {
+    uint8_t status;
+    if (!this->read_byte(BMI270_REG_STATUS, &status) || (status & BMI270_STATUS_DRDY_IMU) != BMI270_STATUS_DRDY_IMU)
+      return;
+    this->first_sample_ready_ = true;
+  }
+  MotionComponent::update();
+}
+
 bool BMI270Component::update_data(motion::MotionData &data) {
   if (this->is_failed())
     return false;
-
-  // The first update runs right after setup, before the first conversion; its data registers still read zero
-  if (!this->first_sample_ready_) {
-    uint8_t status;
-    if (!this->read_byte(BMI270_REG_STATUS, &status) || (status & BMI270_STATUS_DRDY_IMU) != BMI270_STATUS_DRDY_IMU)
-      return false;
-    this->first_sample_ready_ = true;
-  }
 
   //  Accelerometer: registers 0x0C–0x11 (6 bytes: x_lsb, x_msb, y_lsb, y_msb, z_lsb, z_msb)
   // When the magnetometer is active, the 8 aux data bytes (0x04–0x0B) sit directly before

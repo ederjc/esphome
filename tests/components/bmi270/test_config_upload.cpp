@@ -109,8 +109,12 @@ TEST(BMI270Update, SkipsUpdatesUntilTheFirstSampleIsReady) {
   imu.add_temperature_listener([&samples](float) { ++samples; });
   imu.setup();
 
-  imu.update();
-  EXPECT_EQ(samples, 0u);
+  // Neither, accelerometer only, gyroscope only
+  for (uint8_t status : {0x00, 0x80, 0x40}) {
+    bus.regs[BMI270_REG_STATUS] = status;
+    imu.update();
+    EXPECT_EQ(samples, 0u) << int(status);
+  }
 
   bus.regs[BMI270_REG_STATUS] = BMI270_STATUS_DRDY_IMU;
   imu.update();
@@ -120,6 +124,19 @@ TEST(BMI270Update, SkipsUpdatesUntilTheFirstSampleIsReady) {
   bus.regs[BMI270_REG_STATUS] = 0;
   imu.update();
   EXPECT_EQ(samples, 2u);
+}
+
+TEST(BMI270Update, CalibrationDoesNotWaitForTheGyroscope) {
+  Bmi270Bus bus;
+  BMI270Component imu;
+  imu.set_i2c_bus(&bus);
+  imu.set_i2c_address(0x68);
+  imu.setup();
+
+  // Accelerometer ready with +1 g on Z at the default ±4 g range; gyroscope still starting
+  bus.regs[BMI270_REG_STATUS] = 0x80;
+  bus.regs[BMI270_REG_DATA_8 + 5] = 0x20;
+  EXPECT_TRUE(imu.calibrate_level());
 }
 
 }  // namespace esphome::bmi270::testing
