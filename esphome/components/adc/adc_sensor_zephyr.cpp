@@ -286,9 +286,11 @@ float ADCSensor::sample() {
   }
 
 #ifdef USE_ZEPHYR_VARIANT_FAMILY_INFINEON_PSOC6
-  // adc_infineon.c reports the 1.2 V bandgap as its reference, but measures
-  // single-ended inputs against VNEG = VREF, so full scale is 2 * VREF (PDL
-  // Cy_SAR_Init's default gain is 4096 counts per 2 * vrefMvValue).
+  // adc_infineon.c reports the 1.2 V bandgap as its reference, but cyhal_adc_init()
+  // configures the SAR with NEG_SEL = VREF (hardware NEGVREF switch) and signed
+  // single-ended results: -2048..2047 spans VREF -/+ VREF. The driver adds 0x800,
+  // so 0..4095 spans 0 V..2 * VREF, matching the PDL Cy_SAR_Init gain of 4096
+  // counts per 2 * vrefMvValue.
   err = adc_raw_to_millivolts(2 * adc_ref_internal(this->channel_->dev), this->channel_->channel_cfg.gain,
                               this->channel_->resolution, &val_mv);
 #else

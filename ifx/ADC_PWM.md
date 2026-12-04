@@ -1,7 +1,8 @@
 # PSOC 6 ADC and PWM
 
-Status: the SAR ADC compiles for `cy8ckit_062s2_ai`; **hardware validation
-pending**. PWM is **blocked** on a Zephyr driver change (see [PWM](#pwm)).
+Status: the SAR ADC and TCPWM PWM compile for `cy8ckit_062s2_ai`; **hardware
+validation pending**. PWM needs the Zephyr fork branch `feat/psoc6-tcpwm-pwm`
+(see [PWM](#pwm)).
 
 ## SAR ADC
 
@@ -62,44 +63,130 @@ The overlay uses the only configuration the driver accepts: `ADC_GAIN_1`,
 `ADC_REF_INTERNAL` (1.2 V bandgap), 12-bit resolution, no oversampling and
 the default 1 µs acquisition time. `samples:` averages in ESPHome.
 
-cyhal measures single-ended inputs against VNEG = VREF, and the PDL's default
-`Cy_SAR_Init` gain is 4096 counts per 2 × VREF. The usable input range is
-therefore **0 V to 2.4 V**; inputs above 2.4 V read as 4095 (2.4 V). Do not
-exceed the port 10 supply (VDDA).
+The driver calls `cyhal_adc_init(..., NULL)`, which applies
+`_CYHAL_ADC_DEFAULT_CONFIG` from `mtb-hal-cat1/source/cyhal_adc_sar.c`. On
+MXS40PASS (PSOC 6) that has `vneg = CYHAL_ADC_VNEG_VREF`, so
+`_cyhal_adc_populate_pdl_config` sets `CTRL.NEG_SEL = CY_SAR_NEG_SEL_VREF`
+together with `CY_SAR_CTRL_NEGVREF_HW` and `CY_SAR_SINGLE_ENDED_SIGNED`.
+`CY_SAR_NEG_SEL_VSSA_KELVIN` applies only when `vneg` is `CYHAL_ADC_VNEG_VSSA`,
+which is the default on the EPASS ESAR, not on PSOC 6.
+
+The signed single-ended result is therefore
+`(Vin - VREF) / (2 × VREF) × 4096`, i.e. -2048 to 2047. The driver
+reads it with `Cy_SAR_GetResult32` and adds 0x800, which gives 0 to 4095 for
+0 V to 2 × VREF. The PDL agrees: for this configuration, `Cy_SAR_Init` uses an
+offset of -2048 (`CY_SAR_WRK_MAX_12BIT / -2`) and a gain of
+4096 × 10000 / (2 × `vrefMvValue`) counts per 10 V, the scale
+`Cy_SAR_CountsTo_mVolts` uses.
+
+The usable input range is therefore **0 V to 2.4 V**; inputs above 2.4 V read
+as 4095 (2.4 V). Do not exceed the port 10 supply (VDDA).
 
 The driver reports 1200 mV as its reference, so Zephyr's
 `adc_raw_to_millivolts_dt()` would report half the input voltage. On PSOC 6,
-`adc_sensor_zephyr.cpp` converts with `2 * adc_ref_internal()` instead. For
-example, 1.65 V reads as about 2816 counts and 1650 mV. Fix this in the Zephyr
-driver before upstreaming and then remove the workaround.
+`adc_sensor_zephyr.cpp` converts with `2 * adc_ref_internal()` instead. Fix
+this in the Zephyr driver before upstreaming and then remove the workaround.
+Expected readings with the nominal 1.2 V bandgap (`raw: true` gives counts):
+
+| Input | Raw counts | Reading |
+| --- | --- | --- |
+| 0.33 V | 563 | 330 mV |
+| 0.825 V | 1408 | 825 mV |
+| 1.65 V | 2816 | 1650 mV |
+
+The bandgap tolerance scales these readings directly; the datasheet gives the
+SAR's absolute accuracy.
 
 The 1 µs sample time suits low-impedance sources. Buffer high-impedance
 sources (for example, a large RC filter) or add capacitance at the pad.
 
 ## PWM
 
-`output: {platform: zephyr_pwm}` is not supported on PSOC 6. Zephyr's
-`pwm_infineon_tcpwm.c` (`infineon,tcpwm-pwm`) uses the TCPWM v2 group
-registers (`TCPWM_GRP_CNT_Type`, `TCPWM_GRP_CNT_V2_*`). CY8C624A has TCPWM
-v1 (`CY_IP_MXTCPWM_VERSION 1u`), whose CAT1A headers do not define those
-registers, and `psoc6_02.dtsi` defines only `infineon,counter` nodes. Support
-needs a Zephyr change: TCPWM v1 support in the PWM driver and PWM nodes in
-the PSOC 6 SoC devicetree. It is not worked around in ESPHome.
+`output: {platform: zephyr_pwm}` drives a pin from one PSOC 6 TCPWM counter in
+PWM mode, through Zephyr's `infineon,tcpwm-pwm` driver. TCPWM v1 support and
+the PSOC 6 TCPWM nodes are in the Zephyr fork branch
+[`feat/psoc6-tcpwm-pwm`](https://github.com/ederjc/zephyr/tree/feat/psoc6-tcpwm-pwm):
 
-For the future overlay builder, the PSOC 6 pinctrl data maps these kit pins:
+- `drivers: pwm: infineon: tcpwm`: addresses v1 counters by block and number;
+- `dts: arm: infineon: psoc6_02`: TCPWM0 (8 × 32-bit) and TCPWM1
+  (24 × 16-bit) `tcpwmB_N`/`pwmB_N` nodes, and the group 0 peripheral clock
+  dividers (`peri0_group0_*`), all disabled;
+- `drivers: clock_control: infineon`: reserves a devicetree divider in the
+  legacy HAL, so cyhal UART, I2C and ADC drivers do not take it as well.
 
-| Pin | TCPWM output | HSIOM |
+Configurations must use a Zephyr `framework: source:` with those commits (the
+[fixture](../tests/components/infineon/test-pwm.zephyr.yaml) uses the branch
+until it is tagged).
+
+```yaml
+output:
+  - platform: zephyr_pwm
+    id: pwm_p9_6
+    pin: P9.6
+    frequency: 1kHz
+```
+
+### Pins and counters
+
+Every TCPWM counter drives one pin. A pin can be driven by one counter in
+each TCPWM block, from the PDL `gpio_psoc6_02_124_bga.h` (`CY8C624A`'s
+`pwm_pin_routes`): even pins carry the counter's `line` output, odd pins its
+`line_compl` output. 98 pins on ports 0 to 13 have routes. ESPHome prefers the
+32-bit TCPWM0 counter and falls back to TCPWM1 when another `zephyr_pwm` pin
+already uses that counter. If neither counter is free, or the pin has no TCPWM
+line, configuration validation fails.
+
+| Pin | TCPWM0 (`ACT_0`, 32-bit) | TCPWM1 (`ACT_1`, 16-bit) | Kit use |
+| --- | --- | --- | --- |
+| P9.6 | counter 0 `line` (`pwm0_0`) | counter 1 `line` (`pwm1_1`) | free (HIL probe) |
+| P5.3 | counter 5 `line_compl` (`pwm0_5`) | counter 5 `line_compl` (`pwm1_5`) | `user_led0` |
+| P5.4 | counter 6 `line` (`pwm0_6`) | counter 6 `line` (`pwm1_6`) | `user_led1` |
+| P10.1 | counter 6 `line_compl` (`pwm0_6`) | counter 22 `line_compl` (`pwm1_22`) | `uart1` TX, SAR input 1 |
+
+On a `line_compl` pin, ESPHome inverts the PWM polarity, so the pin still
+carries the requested duty cycle. As for the ADC, enabled board nodes whose
+pinctrl claims the pin (for example SCB1 on P10.0/P10.1) are disabled, and a
+UART that logger or uart uses is an error. A counter that the board devicetree
+enables as a legacy `infineon,counter` (`counterB_N`) is also an error.
+
+### Overlay
+
+For each pin, ESPHome adds a pinctrl node
+`DT_CAT1_PINMUX(port, pin, HSIOM_SEL_ACT_0 or 1)` with `drive-push-pull`,
+enables `tcpwmB_N` and `pwmB_N` and clocks the PWM node from a peripheral
+divider:
+
+| Counters | Divider | `clock-div` |
 | --- | --- | --- |
-| P9.6 | TCPWM0 counter 0 `line` (32-bit) | `ACT_0` |
-| P9.6 | TCPWM1 counter 1 `line` (16-bit) | `ACT_1` |
-| P5.3 (`user_led0`) | TCPWM0/1 counter 5 `line_compl` | `ACT_0`/`ACT_1` |
-| P5.4 (`user_led1`) | TCPWM0/1 counter 6 `line` | `ACT_0`/`ACT_1` |
+| TCPWM0 (32-bit) | `peri0_group0_16bit_15` | 1 (100 MHz) |
+| TCPWM1 (16-bit) | `peri0_group0_16bit_14` | smallest that fits the longest period into 16 bits |
+
+The divider choice assumes `clk_peri` = 100 MHz, as on `cy8ckit_062s2_ai`.
+The driver itself reads the real divider frequency. For example, 1 kHz is
+100000 counts at 100 MHz on TCPWM0, and 50000 counts at 50 MHz
+(`clock-div = <2>`) on TCPWM1. 16-bit counters with very different
+frequencies share one divider; validation fails when the highest frequency
+would get fewer than 2 counts.
+
+### Limitations
+
+- The frequency is fixed at compile time (`frequency:`), as on the other
+  Zephyr variants.
+- TCPWM v1 has no programmable output for a stopped counter, so the driver
+  rejects the `PWM_IFX_TCPWM_OUTPUT_*` flags; ESPHome does not use them.
+- The Wi-Fi pins (SDIO on P2.0 to P2.5, `WL_REG_ON` on P2.6 and host wake on
+  P4.1) come from the ESPHome overlay, not the board devicetree, so they are
+  not checked for conflicts. Do not use them for PWM.
 
 ## Validation
 
 - Unit tests:
-  `python -m pytest -q --no-cov tests/unit_tests/components/zephyr/test_infineon_adc.py`.
-- Build: `python -m esphome compile tests/components/infineon/test-adc.zephyr.yaml`.
-- Hardware: pending. Drive a known voltage below 2.4 V into P10.1 with nothing
-  else connected to it, and compare the reading with a reference
-  meter.
+  `python -m pytest -q --no-cov tests/unit_tests/components/zephyr/test_infineon_adc.py tests/unit_tests/components/zephyr/test_infineon_pwm.py`.
+- Build: `python -m esphome compile tests/components/infineon/test-adc.zephyr.yaml`
+  and `tests/components/infineon/test-pwm.zephyr.yaml` (1 kHz at 25 % on
+  P9.6, 10 % on `user_led0`, and the ADC on P10.1).
+- Zephyr (build only): `samples/basic/blinky_pwm` for
+  `cy8ckit_062s2_ai/cy8c624abzi_s2d44` with PWMs on P9.6 and P5.4.
+- Hardware: pending. ADC: drive a known voltage below 2.4 V into P10.1 with
+  nothing else connected to it, and compare the reading with a reference
+  meter. PWM: measure frequency and duty cycle on P9.6.
