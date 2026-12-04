@@ -163,11 +163,26 @@ class _Node:
     props: dict[str, _Prop] = field(default_factory=dict)
     parent: "_Node | None" = None
     compats: list[str] = field(default_factory=list)
+    children: dict[str, "_Node"] = field(default_factory=dict)
 
 
 @dataclass
 class _Edt:
     label2node: dict[str, _Node]
+    chosen_nodes: dict[str, _Node] = field(default_factory=dict)
+
+
+def _partition(edt: _Edt, label: str, reg: _Reg) -> _Node:
+    partitions = edt.label2node["slot0_partition"].parent
+    assert partitions is not None
+    node = _Node(
+        f"{partitions.path}/{label}",
+        [reg],
+        parent=partitions,
+        compats=["zephyr,mapped-partition"],
+    )
+    partitions.children[label] = edt.label2node[label] = node
+    return node
 
 
 def _edt(flash_props: dict[str, int], scratch: bool = False) -> _Edt:
@@ -183,6 +198,7 @@ def _edt(flash_props: dict[str, int], scratch: bool = False) -> _Edt:
         labels["scratch_partition"] = _Node(
             "/soc/flash@0/partitions/scratch", [_Reg(0x2000)], parent=partitions
         )
+    partitions.children = dict(labels)
     return _Edt(labels)
 
 
@@ -270,6 +286,9 @@ def _psoc6_logical_edt() -> _Edt:
     slot0.regs = [_Reg(0xE4000, 0x10020000)]
     slot1.regs = [_Reg(0xE8000, 0x10104000)]
     slot0.compats = slot1.compats = ["zephyr,mapped-partition"]
+    _partition(edt, "boot_partition", _Reg(0x20000, 0x10000000))
+    storage = _partition(edt, "storage_partition", _Reg(0x10000, 0x101F0000))
+    edt.chosen_nodes["zephyr,settings-partition"] = storage
     return edt
 
 
@@ -381,3 +400,41 @@ def test_logical_offset_requires_matching_uploader_partitions(tmp_path: Path) ->
     ):
         check_mcuboot_swap_limit(tmp_path, image)
     assert not image.exists()
+
+
+@pytest.mark.parametrize(
+    ("label", "reg", "message"),
+    [
+        # Overlaps the last 16 KiB of slot 1, where MCUboot keeps its swap status
+        ("storage_partition", _Reg(0x10000, 0x101E8000), "slot1.*storage.*overlap"),
+        ("boot_partition", _Reg(0x24000, 0x10000000), "boot.*slot0.*overlap"),
+    ],
+)
+@pytest.mark.parametrize("tree", ["mcuboot", "zephyr"])
+def test_logical_offset_rejects_overlapping_partitions(
+    tmp_path: Path, label: str, reg: _Reg, message: str, tree: str
+) -> None:
+    image = _mcuboot_build(tmp_path, _LOGICAL_BOOT, 4096)
+    overlapping = _psoc6_logical_edt()
+    overlapping.label2node[label].regs = [reg]
+    _mcuboot_dir(tmp_path, overlapping if tree == "mcuboot" else _psoc6_logical_edt())
+    _uploader_config(tmp_path, _LOGICAL_APP, overlapping if tree == "zephyr" else None)
+    with patch(_LOAD_EDTLIB), pytest.raises(EsphomeError, match=message):
+        check_mcuboot_swap_limit(tmp_path, image)
+    assert not image.exists()
+
+
+def test_logical_offset_rejects_a_settings_partition_in_a_slot(tmp_path: Path) -> None:
+    image = _mcuboot_build(tmp_path, _LOGICAL_BOOT, 4096)
+    _mcuboot_dir(tmp_path, _psoc6_logical_edt())
+    uploader_edt = _psoc6_logical_edt()
+    settings = _Node(
+        "/soc/flash@0/settings",
+        [_Reg(0x4000, 0x101E8000)],
+        parent=uploader_edt.label2node["slot1_partition"].parent,
+        compats=["zephyr,mapped-partition"],
+    )
+    uploader_edt.chosen_nodes["zephyr,settings-partition"] = settings
+    _uploader_config(tmp_path, _LOGICAL_APP, uploader_edt)
+    with patch(_LOAD_EDTLIB), pytest.raises(EsphomeError, match="settings.*overlap"):
+        check_mcuboot_swap_limit(tmp_path, image)

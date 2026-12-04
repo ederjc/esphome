@@ -10,6 +10,7 @@ it has no zephyr dependency, and platform: esphome needs it at module-load
 time on every platform, not just Zephyr.
 """
 
+from itertools import pairwise
 import logging
 from pathlib import Path
 
@@ -218,13 +219,16 @@ def _read_slot_layout(
             invalid("both logical swap slots must be on the same flash device")
         flash_reg = flash.regs[0]
         layout["flash_base"] = flash_reg.addr
-        regions = []
-        for index, slot in enumerate((slot0, slot1)):
-            reg = slot.regs[0]
+
+        def region(node: object) -> tuple[int, int]:
+            reg = node.regs[0]
             offset = reg.addr
-            if "zephyr,mapped-partition" in slot.compats:
+            if "zephyr,mapped-partition" in node.compats:
                 offset -= flash_reg.addr
-            end = offset + reg.size
+            return offset, offset + reg.size
+
+        for index, slot in enumerate((slot0, slot1)):
+            offset, end = region(slot)
             if (
                 erase.val <= 0
                 or write.val <= 0
@@ -235,9 +239,33 @@ def _read_slot_layout(
             ):
                 invalid("%s is outside flash or misaligned to physical rows", slot.path)
             layout[f"slot{index}_offset"] = offset
-            regions.append((offset, end))
-        if max(start for start, _ in regions) < min(end for _, end in regions):
-            invalid("slot0 and slot1 overlap")
+        # MCUboot, the settings storage and anything else on this flash must stay
+        # clear of both slots, including the swap status in the slot trailers
+        for label in ("boot_partition", "storage_partition"):
+            node = edt.label2node.get(label)
+            layout[label] = (
+                region(node)
+                if node is not None and node.parent.parent is flash
+                else None
+            )
+        partitions = {
+            node.path: node
+            for node in getattr(slot0.parent, "children", {}).values()
+            if node.regs
+        }
+        for node in (
+            slot0,
+            slot1,
+            edt.label2node.get("boot_partition"),
+            edt.label2node.get("storage_partition"),
+            getattr(edt, "chosen_nodes", {}).get("zephyr,settings-partition"),
+        ):
+            if node is not None and node.regs and node.parent.parent is flash:
+                partitions[node.path] = node
+        regions = sorted((*region(node), node.path) for node in partitions.values())
+        for (_, end, path), (start, _, next_path) in pairwise(regions):
+            if start < end:
+                invalid("%s and %s overlap", path, next_path)
     return layout
 
 
