@@ -45,6 +45,25 @@ FLOAT32_MIN_NORMAL = float.fromhex("0x1p-126")
 FLOAT32_MAX = float.fromhex("0x1.fffffep127")
 # The scheduler reserves 0xFFFFFFFF ms as "never"; bound the latch well below it.
 MAX_PRESENCE_TIMEOUT = cv.TimePeriod(hours=24)
+# BGT60TR13C datasheet V2.4.9 fields used to prove that every chirp in a frame is the
+# same sampled up-chirp. A MAIN software reset restores every register's default.
+REG_MAIN = 0x00
+MAIN_SW_RESET = 1 << 1
+MAIN_CW_MODE = 1 << 16
+REG_CSC = (0x16, 0x1D, 0x24, 0x2B)
+CSC_CS_EN = 1 << 4
+REG_CCR0 = 0x2C
+CCR0_REPT_SHIFT = 10
+REG_CCR2 = 0x2E
+CCR2_FRAME_LEN_SHIFT = 12
+REG_PLL = (0x30, 0x38, 0x40, 0x48)
+PLL_RSU = 1
+PLL_APU_APD = 3
+PLL_SCR = 7
+FIELD_4 = 0xF
+FIELD_12 = 0xFFF
+RSU_DOWN = 1 << 23
+SCR_SH_EN = 1 << 4
 RANGE_PROCESSING_KEYS = (
     CONF_SAMPLE_RATE_HZ,
     CONF_CHIRP_SLOPE_HZ_S,
@@ -168,6 +187,73 @@ def _range_bins(config: ConfigType) -> tuple[float, int, int]:
     )
 
 
+def _register_state(words: list[int]) -> dict[int, int]:
+    state: dict[int, int] = {}
+    for word in words:
+        address = word >> 25
+        data = word & 0xFFFFFF
+        if address == REG_MAIN and data & MAIN_SW_RESET:
+            state.clear()
+        state[address] = data
+    return state
+
+
+def _validate_identical_up_chirps(config: ConfigType, key: str) -> None:
+    """Reject register lists whose successive chirps are not the same sampled up-chirp.
+
+    The range processor subtracts complex range bins of successive chirps; a different
+    shape, channel set or sampled down-chirp changes a stationary target's phase and
+    would be reported as motion.
+    """
+    state = _register_state(config[CONF_REGISTERS])
+
+    def fail(message: str) -> None:
+        raise cv.Invalid(
+            "Range processing requires repeated identical sampled up-chirps: "
+            + message,
+            path=[key],
+        )
+
+    if state.get(REG_MAIN, 0) & MAIN_CW_MODE:
+        fail("MAIN CW_MODE runs a continuous wave without chirps")
+    shapes = [
+        index
+        for index, base in enumerate(REG_PLL, 1)
+        if state.get(base + PLL_SCR, 0) & SCR_SH_EN
+    ]
+    if shapes != [1]:
+        fail(f"enable only chirp shape 1 (PLLx_7 SH_EN), not shapes {shapes}")
+    channel_sets = [
+        index
+        for index, address in enumerate(REG_CSC, 1)
+        if state.get(address, 0) & CSC_CS_EN
+    ]
+    if channel_sets != [1]:
+        fail(f"enable only channel set 1 (CSCx CS_EN), not sets {channel_sets}")
+    samples = state.get(REG_PLL[0] + PLL_APU_APD, 0)
+    if samples >> 12:
+        fail(f"the down-chirp must not be sampled (PLL1_3 APD={samples >> 12})")
+    if (samples & FIELD_12) != config[CONF_NUM_SAMPLES_PER_CHIRP]:
+        fail(
+            f"PLL1_3 APU={samples & FIELD_12} up-chirp samples must equal "
+            f"'{CONF_NUM_SAMPLES_PER_CHIRP}' ({config[CONF_NUM_SAMPLES_PER_CHIRP]})"
+        )
+    step = state.get(REG_PLL[0] + PLL_RSU, 0)
+    if step == 0 or step & RSU_DOWN:
+        fail("PLL1_1 RSU must be a non-zero rising ramp step (bit 23 clear)")
+    # Frames run min(FRAME_LEN + 1, 2^REPT) shape groups of 2^REPS1 chirps each.
+    groups = min(
+        (state.get(REG_CCR2, 0) >> CCR2_FRAME_LEN_SHIFT) + 1,
+        1 << ((state.get(REG_CCR0, 0) >> CCR0_REPT_SHIFT) & FIELD_4),
+    )
+    chirps = groups << (state.get(REG_PLL[0] + PLL_SCR, 0) & FIELD_4)
+    if chirps != config[CONF_NUM_CHIRPS_PER_FRAME]:
+        fail(
+            f"CCR0 REPT, CCR2 FRAME_LEN and PLL1_7 REPS give {chirps} chirps per frame, "
+            f"not '{CONF_NUM_CHIRPS_PER_FRAME}' ({config[CONF_NUM_CHIRPS_PER_FRAME]})"
+        )
+
+
 def _validate_acquisition(config: ConfigType) -> ConfigType:
     has_registers = CONF_REGISTERS in config or CONF_REGISTERS_FILE in config
     if not has_registers:
@@ -178,6 +264,10 @@ def _validate_acquisition(config: ConfigType) -> ConfigType:
                     path=[key],
                 )
         return config
+    register_key = CONF_REGISTERS
+    if CONF_REGISTERS_FILE in config:
+        register_key = CONF_REGISTERS_FILE
+        config[CONF_REGISTERS] = validate_register_list(config[CONF_REGISTERS_FILE])
     for key in (
         CONF_NUM_SAMPLES_PER_CHIRP,
         CONF_NUM_CHIRPS_PER_FRAME,
@@ -222,6 +312,7 @@ def _validate_acquisition(config: ConfigType) -> ConfigType:
                 "Range processing currently requires one active RX antenna",
                 path=[CONF_NUM_RX_ANTENNAS],
             )
+        _validate_identical_up_chirps(config, register_key)
         _range_bins(config)
         if not FLOAT32_MIN_NORMAL <= config[CONF_MOTION_THRESHOLD] <= FLOAT32_MAX:
             raise cv.Invalid(
@@ -267,8 +358,6 @@ def _validate_acquisition(config: ConfigType) -> ConfigType:
             f"frame size ({frame_samples})",
             path=[CONF_FIFO_THRESHOLD],
         )
-    if CONF_REGISTERS_FILE in config:
-        config[CONF_REGISTERS] = validate_register_list(config[CONF_REGISTERS_FILE])
     config.setdefault(CONF_USE_INTERRUPT, True)
     config.setdefault(CONF_TIMEOUT, cv.positive_time_period_milliseconds("500ms"))
     config.setdefault(CONF_FRAME_LOG_INTERVAL, 1)

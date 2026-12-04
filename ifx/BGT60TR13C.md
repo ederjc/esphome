@@ -75,7 +75,26 @@ Range is estimated as
 
 Enable these outputs only with profile-derived sample rate and positive chirp
 slope, a power-of-two sample count, at least two chirps and one active RX
-antenna. `min_range_m` and `max_range_m` select FFT bin centers inclusively.
+antenna. Every chirp in a frame must be the same sampled up-chirp: a second
+shape, channel set or sampled down-chirp changes a stationary return's phase
+between chirps (a 40-LSB return with a π shift reads as an 80-LSB change), so
+it would be reported as motion. Validation decodes the register list, applying
+writes in order from reset defaults (a MAIN `SW_RESET` write clears earlier
+ones), and rejects range processing unless, per datasheet V2.4.9 sections 3.1,
+3.2 and 4.11–4.17:
+
+- `MAIN.CW_MODE` (bit 16) is clear;
+- only shape 1 is enabled (`PLLx_7.SH_EN`, bit 4) and only channel set 1
+  (`CSCx.CS_EN`, bit 4);
+- `PLL1_3.APD` (bits 23:12) is 0, so the down-chirp is not sampled, and
+  `PLL1_3.APU` (bits 11:0) equals `num_samples_per_chirp`;
+- `PLL1_1.RSU` is non-zero with sign bit 23 clear (a rising ramp);
+- `min(CCR2.FRAME_LEN + 1, 2^CCR0.REPT) * 2^PLL1_7.REPS` equals
+  `num_chirps_per_frame`.
+
+Validation cannot check that `sample_rate_hz` and `chirp_slope_hz_s` match the
+ADC divider and ramp step, because those depend on the external reference
+clock, nor that the CSU1 receiver mask matches `num_rx_antennas`. `min_range_m` and `max_range_m` select FFT bin centers inclusively.
 The window must include a bin and must not extend past Nyquist; the DC and
 Nyquist bins are excluded. The threshold must be tuned against the actual
 installation. This is original signal processing and does not use Infineon's

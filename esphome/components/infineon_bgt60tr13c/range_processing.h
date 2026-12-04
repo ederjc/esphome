@@ -18,6 +18,11 @@ struct RangeDetection {
 };
 
 /// Vendor-independent range-bin motion estimator for one RX channel.
+///
+/// Precondition: every chirp of a frame is the same sampled up-chirp (one shape and one
+/// channel set, no sampled down-chirp). Successive chirps' complex bins are subtracted,
+/// so a changed start frequency or shape would turn a stationary return's phase change
+/// into motion. The Python config validation enforces this from the register list.
 class RangeProcessor {
  private:
   template<size_t Samples> friend class RangeProcessorStorage;

@@ -13,6 +13,7 @@ from esphome.components.infineon_bgt60tr13c import (
     CONF_NUM_SAMPLES_PER_CHIRP,
     CONF_PRESENCE_TIMEOUT,
     CONF_REGISTERS,
+    CONF_REGISTERS_FILE,
     CONF_SAMPLE_RATE_HZ,
     _range_bins,
     _validate_acquisition,
@@ -20,11 +21,19 @@ from esphome.components.infineon_bgt60tr13c import (
 )
 import esphome.config_validation as cv
 
+# Synthetic, non-functional words: CSC1 CS_EN, PLL1_1 RSU=164, PLL1_3 APU=128 and
+# PLL1_7 SH_EN with REPS=4, so one shape gives 16 identical sampled up-chirps.
+CSC1_ENABLED = 0x2D000010
+PLL1_RSU = 0x630000A4
+PLL1_APU_128 = 0x67000080
+PLL1_SHAPE_16_CHIRPS = 0x6F000014
+UP_CHIRP_REGISTERS = [CSC1_ENABLED, PLL1_RSU, PLL1_APU_128, PLL1_SHAPE_16_CHIRPS]
+
 
 @pytest.fixture
 def acquisition_config() -> dict:
     return {
-        CONF_REGISTERS: [0x19000000],
+        CONF_REGISTERS: list(UP_CHIRP_REGISTERS),
         CONF_NUM_SAMPLES_PER_CHIRP: 128,
         CONF_NUM_CHIRPS_PER_FRAME: 16,
         CONF_NUM_RX_ANTENNAS: 1,
@@ -125,3 +134,59 @@ def test_presence_timeout_accepts_up_to_one_day(value: str) -> None:
 def test_presence_timeout_rejects_scheduler_sentinel_and_overflow(value: str) -> None:
     with pytest.raises(cv.Invalid, match="at most 24h"):
         validate_presence_timeout(value)
+
+
+@pytest.mark.parametrize(
+    ("registers", "message"),
+    [
+        ([*UP_CHIRP_REGISTERS, 0x7F000010], r"not shapes \[1, 2\]"),
+        ([CSC1_ENABLED, PLL1_RSU, PLL1_APU_128, 0x6F000004], r"not shapes \[\]"),
+        ([*UP_CHIRP_REGISTERS, 0x3B000010], r"not sets \[1, 2\]"),
+        ([PLL1_RSU, PLL1_APU_128, PLL1_SHAPE_16_CHIRPS], r"not sets \[\]"),
+        ([*UP_CHIRP_REGISTERS, 0x67080080], "down-chirp must not be sampled"),
+        ([*UP_CHIRP_REGISTERS, 0x67000040], "APU=64 up-chirp samples"),
+        ([*UP_CHIRP_REGISTERS, 0x638000A4], "rising ramp step"),
+        ([*UP_CHIRP_REGISTERS, 0x63000000], "rising ramp step"),
+        ([*UP_CHIRP_REGISTERS, 0x01010000], "CW_MODE"),
+        ([*UP_CHIRP_REGISTERS, 0x6F000013], "give 8 chirps per frame"),
+        (
+            [CSC1_ENABLED, PLL1_RSU, PLL1_APU_128, 0x6F000010, 0x59000800, 0x5D00F000],
+            "give 4 chirps per frame",
+        ),
+    ],
+)
+def test_range_processing_rejects_non_identical_up_chirps(
+    acquisition_config: dict, registers: list[int], message: str
+) -> None:
+    config = copy.deepcopy(acquisition_config)
+    config[CONF_REGISTERS] = registers
+    with pytest.raises(cv.Invalid, match=message):
+        _validate_acquisition(config)
+
+
+@pytest.mark.parametrize(
+    "registers",
+    [
+        # Repeated shape groups: FRAME_LEN=15 with REPT=15 runs 16 single-chirp groups.
+        [CSC1_ENABLED, PLL1_RSU, PLL1_APU_128, 0x6F000010, 0x59003C00, 0x5D00F000],
+        # A later write or a MAIN software reset replaces earlier shape settings.
+        [0x7F000010, *UP_CHIRP_REGISTERS, 0x7F000000],
+        [0x7F000010, 0x3B000010, 0x01000002, *UP_CHIRP_REGISTERS],
+    ],
+)
+def test_range_processing_accepts_repeated_single_shape(
+    acquisition_config: dict, registers: list[int]
+) -> None:
+    config = copy.deepcopy(acquisition_config)
+    config[CONF_REGISTERS] = registers
+    _validate_acquisition(config)
+
+
+def test_range_processing_reports_shape_error_on_registers_file(
+    acquisition_config: dict,
+) -> None:
+    config = copy.deepcopy(acquisition_config)
+    config[CONF_REGISTERS_FILE] = [*config.pop(CONF_REGISTERS), 0x7F000010]
+    with pytest.raises(cv.Invalid, match="SH_EN") as error:
+        _validate_acquisition(config)
+    assert error.value.path == [CONF_REGISTERS_FILE]
