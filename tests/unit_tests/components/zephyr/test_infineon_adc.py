@@ -105,3 +105,10 @@ def test_pad_of_a_configured_uart_is_rejected(config: dict) -> None:
 def test_non_sarmux_pin_is_rejected() -> None:
     with pytest.raises(EsphomeError, match="not a valid ADC pin"):
         _psoc6_adc_devicetree(9 * 8 + 6)
+
+
+@pytest.mark.usefixtures("kit")
+def test_microphone_pad_is_rejected_when_the_pdm_microphone_is_configured() -> None:
+    CORE.config["microphone"] = [{"platform": "zephyr_dmic", "device": "pdm0"}]
+    with pytest.raises(EsphomeError, match="P10.4 is used by 'microphone.zephyr_dmic'"):
+        _psoc6_adc_devicetree(10 * 8 + 4)

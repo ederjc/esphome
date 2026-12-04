@@ -348,6 +348,11 @@ class ZephyrVariant:
     # use for pwm_pin_routes counters, in preference order. Dividers that the
     # board devicetree enables or assigns to a node are skipped.
     pwm_clock_dividers: tuple[str, ...] = ()
+    # Pins that a configured component takes over through its own overlay or
+    # driver, keyed by "domain" or "domain.platform" (e.g. the Wi-Fi SDIO bus,
+    # which the board devicetree does not describe). Components that take over
+    # board pins (adc, zephyr_pwm on PSOC 6) reject these pins.
+    component_pins: dict[str, tuple[int, ...]] = field(default_factory=dict)
     # Largest `<platform>: watchdog_timeout:` this variant's WDT hardware can actually
     # arm, in milliseconds. None = trust the generic 5-60s schema range (true for
     # every variant whose WDT clock gives it a multi-minute+ ceiling). Some

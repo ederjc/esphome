@@ -95,6 +95,12 @@ VARIANT = ZephyrVariant(
     # The highest-numbered dividers, away from the ones the legacy HAL drivers
     # allocate from 0 upwards at run time.
     pwm_clock_dividers=tuple(f"peri0_group0_16bit_{n}" for n in range(15, 7, -1)),
+    component_pins={
+        # SDIO D0-D3, CMD and CLK on P2.0-P2.5, WL_REG_ON P2.6, host wake P4.1
+        "wifi": (*range(2 * 8, 2 * 8 + 7), 4 * 8 + 1),
+        # pdm0 clock and data on P10.4 and P10.5
+        "microphone.zephyr_dmic": (10 * 8 + 4, 10 * 8 + 5),
+    },
     watchdog_max_timeout_ms=6000,
     transports=frozenset({"wifi"}),
     transport_drivers={"wifi": ("WIFI_AIROC", "airoc_wifi")},

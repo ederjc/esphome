@@ -56,12 +56,33 @@ def _uart_labels_in_use() -> set[str]:
     return labels
 
 
+def _component_configured(key: str) -> bool:
+    """Whether the "domain" or "domain.platform" component_pins key is configured."""
+    domain, _, platform = key.partition(".")
+    if (conf := CORE.config.get(domain)) is None:
+        return False
+    if not platform:
+        return True
+    entries = conf if isinstance(conf, list) else [conf]
+    return any(
+        isinstance(entry, dict) and entry.get("platform") == platform
+        for entry in entries
+    )
+
+
 def release_board_pin(pin_num: int, user: str) -> list[str]:
     """Return the enabled board nodes whose pinctrl claims pin_num, so that user
     (e.g. "ADC") can disable them and take the pin. On cy8ckit_062s2_ai, SCB1's
-    UART owns P10.0 and P10.1. A UART that logger or uart uses is an error
-    instead: it would drive the pin."""
+    UART owns P10.0 and P10.1. A UART that logger or uart uses, or a configured
+    component that owns the pin (component_pins, e.g. Wi-Fi or the PDM
+    microphone), is an error instead: it would drive the pin."""
     port, pin = divmod(pin_num, zephyr_variant().gpio_port_width)
+    for key, owned in zephyr_variant().component_pins.items():
+        if pin_num in owned and _component_configured(key):
+            raise EsphomeError(
+                f"{user} pin P{port}.{pin} is used by '{key}'; "
+                f"choose another {user} pin"
+            )
     labels: list[str] = []
     in_use = _uart_labels_in_use()
     for node_labels, pinmux in get_enabled_pinmux_users(zephyr_data()[KEY_BOARD]):

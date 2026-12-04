@@ -213,6 +213,15 @@ def test_counter_enabled_by_the_board_is_rejected(kit: SimpleNamespace) -> None:
         _psoc6_claim_pin("pwm0_6", P10_1)
 
 
+def test_wifi_pins_are_rejected_when_wifi_is_configured(kit: SimpleNamespace) -> None:
+    """The SDIO clock on P2.5 comes from ESPHome's Wi-Fi overlay, not the board."""
+    _allocate(P2_5)
+    assert _psoc6_claim_pin("pwm0_0", P2_5) is True
+    CORE.config["wifi"] = {"ssid": "x"}
+    with pytest.raises(EsphomeError, match="P2.5 is used by 'wifi'"):
+        _psoc6_claim_pin("pwm0_0", P2_5)
+
+
 def test_free_dividers_skip_the_ones_the_board_uses(kit: SimpleNamespace) -> None:
     def labeled(label: str, status: str = "disabled", props: dict | None = None):
         return SimpleNamespace(
