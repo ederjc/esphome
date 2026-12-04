@@ -95,6 +95,28 @@ TEST(BMI270Setup, WrongChipWithoutFatalErrorIsNotReset) {
   EXPECT_EQ(bus.soft_resets, 0u);
 }
 
+TEST(BMI270Update, SkipsUpdatesUntilTheFirstSampleIsReady) {
+  Bmi270Bus bus;
+  BMI270Component imu;
+  imu.set_i2c_bus(&bus);
+  imu.set_i2c_address(0x68);
+  unsigned samples = 0;
+  imu.add_temperature_listener([&samples](float) { ++samples; });
+  imu.setup();
+
+  imu.update();
+  EXPECT_EQ(samples, 0u);
+
+  bus.regs[BMI270_REG_STATUS] = BMI270_STATUS_DRDY_IMU;
+  imu.update();
+  EXPECT_EQ(samples, 1u);
+
+  // Once streaming, a cleared ready flag no longer holds back updates
+  bus.regs[BMI270_REG_STATUS] = 0;
+  imu.update();
+  EXPECT_EQ(samples, 2u);
+}
+
 }  // namespace esphome::bmi270::testing
 
 #endif

@@ -63,6 +63,7 @@ static constexpr uint8_t BMI270_ACC_CONF_PERF_MODE = 0x80;
 static constexpr uint8_t BMI270_GYR_CONF_NOISE_PERF = 0x40;
 static constexpr uint8_t BMI270_GYR_CONF_FILTER_PERF = 0x80;
 static constexpr uint8_t BMI270_STATUS_AUX_BUSY = 0x04;
+static constexpr uint8_t BMI270_STATUS_DRDY_IMU = 0xC0;  // drdy_acc | drdy_gyr
 static constexpr uint8_t BMI270_IF_CONF_AUX_IF_EN = 0x20;
 static constexpr uint8_t BMI270_PWR_CTRL_AUX_EN = 0x01;
 static constexpr uint8_t BMI270_PWR_CTRL_ACC_EN = 0x02;
@@ -160,6 +161,7 @@ class BMI270Component final : public motion::MotionComponent, public i2c::I2CDev
   BMI270GyroRange gyro_range_{BMI270_GYRO_RANGE_2000};
   BMI270GyroODR gyro_odr_{BMI270_GYRO_ODR_200};
   LazyCallbackManager<void(float)> temperature_callback_{};
+  bool first_sample_ready_{false};
 #ifdef USE_BMI270_BMM150
   LazyCallbackManager<void(const bmm150::BMM150Data &)> magnetometer_callback_{};
   bmm150::BMM150Trim mag_trim_{};
