@@ -7,6 +7,7 @@ explicitly as ``pytest ifx/hil --hil``; see README.md.
 from __future__ import annotations
 
 from collections.abc import Iterator
+from datetime import UTC, datetime
 import json
 import os
 from pathlib import Path
@@ -78,6 +79,10 @@ def recovery_image(pytestconfig: pytest.Config) -> Path:
     return Path(_required(pytestconfig, "--recovery-image")).resolve(strict=True)
 
 
+EVIDENCE = pytest.StashKey[dict]()
+OUTCOMES = pytest.StashKey[dict]()
+
+
 @pytest.fixture(autouse=True)
 def restore_after(
     request: pytest.FixtureRequest, pytestconfig: pytest.Config
@@ -89,7 +94,66 @@ def restore_after(
     bench: Bench = request.getfixturevalue("bench")
     image: Path = request.getfixturevalue("recovery_image")
     yield
-    bench.restore(image)
+    record = request.node.stash.setdefault(EVIDENCE, {})
+    try:
+        result = bench.restore(image)
+    except Exception as err:
+        record["recovery"] = {"passed": False, "error": type(err).__name__}
+        raise
+    record["recovery"] = {
+        "passed": True,
+        "image_sha256": sha256(image),
+        **result,
+    }
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo):
+    report = yield
+    item.stash.setdefault(OUTCOMES, {})[report.when] = report.outcome
+    if report.when == "teardown" and EVIDENCE in item.stash:
+        _write_evidence(item)
+    return report
+
+
+def _git(*args: str) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=REPO, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+@pytest.fixture(scope="session")
+def report_dir(pytestconfig: pytest.Config) -> Path:
+    """One directory per run, so evidence from different runs never mixes."""
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    path = (
+        pytestconfig.getoption("--hil-report")
+        / f"{stamp}-{_git('rev-parse', '--short', 'HEAD')}"
+    )
+    path.mkdir(parents=True)
+    pytestconfig.stash[EVIDENCE] = {"dir": path}
+    return path
+
+
+def _write_evidence(item: pytest.Item) -> None:
+    record = item.stash[EVIDENCE]
+    if EVIDENCE not in item.config.stash:
+        return
+    path: Path = item.config.stash[EVIDENCE]["dir"]
+    name = item.name.replace("/", "_")
+    (path / f"{name}.json").write_text(
+        json.dumps(
+            {
+                "test": item.nodeid,
+                "revision": _git("rev-parse", "HEAD"),
+                "dirty": bool(_git("status", "--porcelain", "--untracked-files=no")),
+                "outcomes": item.stash.get(OUTCOMES, {}),
+                **record,
+            },
+            indent=2,
+        )
+        + "\n"
+    )
 
 
 @pytest.fixture(scope="session")
@@ -113,41 +177,11 @@ def build(pytestconfig: pytest.Config):
 
 
 @pytest.fixture
-def evidence(request: pytest.FixtureRequest, pytestconfig: pytest.Config):
-    """Write sanitized aggregate evidence for the current test."""
-    report_dir: Path = pytestconfig.getoption("--hil-report")
+def evidence(request: pytest.FixtureRequest, report_dir: Path):
+    """Record sanitized aggregate evidence; written after teardown with outcomes."""
+    record = request.node.stash.setdefault(EVIDENCE, {})
 
-    def _write(image: Path, **results) -> None:
-        report_dir.mkdir(parents=True, exist_ok=True)
-        revision = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=REPO,
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout.strip()
-        dirty = bool(
-            subprocess.run(
-                ["git", "status", "--porcelain", "--untracked-files=no"],
-                cwd=REPO,
-                check=True,
-                capture_output=True,
-                text=True,
-            ).stdout.strip()
-        )
-        name = request.node.name.replace("/", "_")
-        (report_dir / f"{name}.json").write_text(
-            json.dumps(
-                {
-                    "test": request.node.nodeid,
-                    "revision": revision,
-                    "dirty": dirty,
-                    "image_sha256": sha256(image),
-                    **results,
-                },
-                indent=2,
-            )
-            + "\n"
-        )
+    def _record(image: Path, **results) -> None:
+        record.update(image_sha256=sha256(image), **results)
 
-    return _write
+    return _record

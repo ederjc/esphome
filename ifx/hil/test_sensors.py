@@ -8,6 +8,7 @@ are regression and sanity gates, not calibrated accuracy measurements.
 from __future__ import annotations
 
 import math
+import re
 
 from .bench import Bench, Capture
 
@@ -97,6 +98,11 @@ def test_bmm350(bench: Bench, build, evidence) -> None:
     # so check a broad magnitude window plus stability on a still bench.
     assert _all_in(magnitude, 20, 150)
     assert max(magnitude) - min(magnitude) < 3
+    # Sensor noise must move at least one axis; a frozen vector is a stale register
+    assert (
+        len({(series["x"][i], series["y"][i], series["z"][i]) for i in range(count)})
+        > 1
+    )
     assert _all_in(temps, -40, 85)
 
 
@@ -118,9 +124,74 @@ def test_pdm_stereo(bench: Bench, build, evidence) -> None:
     assert capture.count("COMPLETE runs=3 validated_runs=3") == 1
 
 
+SOUND_METRIC = re.compile(r"slot([01]) (peak|RMS)_dBFS=(\S+)")
+SOUND_MARK = re.compile(r"(START|STOP) run=(\d+)")
+
+
+def _sound_level_runs(lines: list[str]) -> tuple[dict, list[str]]:
+    """Split the sound_level transcript into runs and stopped gaps.
+
+    Returns per-run, per-slot pair counts and finite RMS values, plus a list of
+    protocol violations: values in a gap other than NaN, gaps in which a metric
+    of a slot never reported NaN, and unpaired or out-of-order markers.
+    """
+    runs: dict[int, dict[int, dict]] = {}
+    problems: list[str] = []
+    run: int | None = None
+    gap: int | None = None
+    gap_nans: set[tuple[int, str]] = set()
+    peak: dict[int, float] = {}
+
+    def close_gap() -> None:
+        if gap is not None and len(gap_nans) != 4:
+            problems.append(
+                f"gap after run {gap} lacks NaN for {4 - len(gap_nans)} metrics"
+            )
+
+    for line in lines:
+        if mark := SOUND_MARK.search(line):
+            kind, number = mark[1], int(mark[2])
+            if kind == "START":
+                close_gap()
+                if run is not None or number != len(runs) + 1:
+                    problems.append(f"unexpected {line!r}")
+                run, gap = number, None
+                runs[number] = {slot: {"pairs": 0, "finite": []} for slot in (0, 1)}
+                peak.clear()
+            else:
+                if run != number:
+                    problems.append(f"unexpected {line!r}")
+                run, gap = None, number
+                gap_nans = set()
+            continue
+        if "COMPLETE" in line:
+            close_gap()
+            gap = None
+            continue
+        if not (metric := SOUND_METRIC.search(line)):
+            continue
+        slot, kind, value = int(metric[1]), metric[2], float(metric[3])
+        if run is None:
+            # Before the first START only NaN is allowed; in a gap, only NaN
+            if not math.isnan(value):
+                problems.append(f"publication while stopped: {line!r}")
+            elif gap is not None:
+                gap_nans.add((slot, kind))
+            continue
+        if kind == "peak":
+            peak[slot] = value
+        elif slot in peak:
+            stats = runs[run][slot]
+            stats["pairs"] += 1
+            if math.isfinite(peak.pop(slot)) and math.isfinite(value):
+                stats["finite"].append(value)
+    if run is not None:
+        problems.append(f"run {run} never stopped")
+    return runs, problems
+
+
 def test_sound_level(bench: Bench, build, evidence) -> None:
     image = build("ifx/sound-level-ci.yaml", "sl-bench")
-    rms = rf"slot(\d) RMS_dBFS={NUM}"
 
     def done(c: Capture) -> bool:
         return c.count("COMPLETE runs=3") == 1
@@ -128,16 +199,34 @@ def test_sound_level(bench: Bench, build, evidence) -> None:
     capture = bench.boot_and_capture(
         image, "BOOT sound_level aggregate-only bench", 60, done
     )
-    levels = {
-        slot: [v[1] for v in capture.values(rms) if int(v[0]) == slot]
-        for slot in (0, 1)
-    }
-    evidence(image, **{f"rms_dbfs_slot{s}": _ranges(v) for s, v in levels.items() if v})
+    runs, problems = _sound_level_runs(capture.lines)
+    evidence(
+        image,
+        runs={
+            run: {
+                f"slot{slot}": {
+                    "pairs": stats["pairs"],
+                    **(
+                        {"rms_dbfs": _ranges(stats["finite"])}
+                        if stats["finite"]
+                        else {}
+                    ),
+                }
+                for slot, stats in slots.items()
+            }
+            for run, slots in runs.items()
+        },
+        problems=problems,
+    )
     assert done(capture)
     assert not capture.errors()
-    for values in levels.values():
-        assert len(values) >= 3 * 8
-        assert _all_in(values, -120, 0)
+    assert not problems, problems
+    assert sorted(runs) == [1, 2, 3]
+    for slots in runs.values():
+        for stats in slots.values():
+            assert stats["pairs"] >= 5
+            assert stats["finite"]
+            assert _all_in(stats["finite"], -120, 0)
 
 
 def test_radar_spi_identity(bench: Bench, build, evidence) -> None:

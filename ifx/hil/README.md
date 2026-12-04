@@ -10,8 +10,17 @@ Each test:
 1. builds an existing compile fixture;
 2. programs it over SWD and resets it;
 3. reads a fresh boot marker and the sensor values from the console;
-4. writes sanitized JSON evidence;
-5. reflashes the recovery image and waits for three heartbeats.
+4. erases the application slot from the end of the recovery image to the
+   settings partition, reflashes the recovery image and waits for three
+   heartbeats;
+5. writes sanitized JSON evidence.
+
+All values and heartbeats must come from a single boot: another boot marker or
+Zephyr banner during a capture fails the test. If the console cannot be opened,
+the test image is not programmed. If recovery fails, the runner still tries to
+program the recovery image and leaves the target running. Images must lie in the
+application slot below the settings partition at `0x101F0000`, which is never
+erased.
 
 The whole session holds an exclusive lock on
 `/tmp/ifxhome-cy8ckit-062s2-ai.lock`.
@@ -48,8 +57,11 @@ export ESPHOME_ZEPHYR_PREFIX=/path/to/zephyr-cache
 `IFX_OPENOCD`, `IFX_KITPROG_SERIAL` and `IFX_RECOVERY_IMAGE` can stand in for
 the matching options. Use `-k` to select tests.
 
-Each report contains the test ID, the Git revision and dirty flag, the image
-SHA-256 and value ranges. It contains no console log. Keep reports from
+Each run writes to its own `<UTC time>-<short revision>` directory under
+`--hil-report`. A test's report is written after teardown and contains the test
+ID, the Git revision and dirty flag, the setup, call and teardown outcomes, the
+image SHA-256, value ranges and the recovery result. It contains no console
+log. Keep reports from
 images that contain credentials private.
 
 ## Tests and pass criteria
@@ -60,9 +72,9 @@ The bench is still, indoors and at room temperature.
 | --- | --- | --- |
 | `test_dps368` | `tests/components/infineon/test-dps368.zephyr.yaml` | 10–40 °C, 900–1100 hPa |
 | `test_bmi270_still` | `tests/components/infineon/test-bmi270.zephyr.yaml` | \|a\| 9.81 ± 0.5 m/s², \|gyro\| < 5 °/s, −40–85 °C |
-| `test_bmm350` | `ifx/fixtures/bmm350.yaml` | \|B\| 20–150 µT, spread < 3 µT |
+| `test_bmm350` | `ifx/fixtures/bmm350.yaml` | \|B\| 20–150 µT, spread < 3 µT, not frozen, −40–85 °C |
 | `test_pdm_stereo` | `ifx/pdm-stereo-ci.yaml` | `COMPLETE runs=3 validated_runs=3` |
-| `test_sound_level` | `ifx/sound-level-ci.yaml` | Three runs; ≥ 24 RMS values per slot, all −120 to 0 dBFS |
+| `test_sound_level` | `ifx/sound-level-ci.yaml` | Per run and slot: ≥ 5 peak/RMS pairs, ≥ 1 finite pair, finite RMS −120 to 0 dBFS; only `NaN` while stopped |
 | `test_radar_spi_identity` | `tests/components/infineon/test-radar-spi.zephyr.yaml` | Five `CHIP_ID 0x000303` passes |
 
 The DPS368, BMI270 and BMM350 tests need at least five samples. Every test
@@ -70,5 +82,11 @@ fails on an `[E]` console line.
 
 The BMM350 magnitude window is wider than Earth's field (about 25–65 µT)
 because the fixture reports uncalibrated values. On the reference kit the
-board's hard-iron offset gives about 81 µT. The stability limit catches noisy
-or stuck readings.
+board's hard-iron offset gives about 81 µT. This is a static plausibility
+check, not a heading or calibration test: the spread limit catches noisy
+readings, and identical vectors in every sample fail as a stale register.
+
+The sound-level check follows the protocol in
+[README.zephyr.md](../../tests/components/sound_level/README.zephyr.md): it
+validates each `START`/`STOP` run separately, and after each `STOP` all four
+metrics must report `NaN` with no other value until the next `START`.

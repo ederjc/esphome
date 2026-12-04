@@ -1,6 +1,7 @@
 """Flash and smoke-test the PSoC 6 core fixture on a KitProg3 bench."""
 
 import argparse
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -10,6 +11,11 @@ from time import monotonic
 from filelock import FileLock, Timeout
 import serial
 from serial.tools import list_ports
+
+# Must match ifx/hil/bench.py so that both runners exclude each other
+LOCK_PATH = (
+    Path("/tmp") if os.name == "posix" else Path(gettempdir())
+) / "ifxhome-cy8ckit-062s2-ai.lock"
 
 _BOOT = re.compile(r"PSoC 6 smoke boot (\d+)")
 _HEARTBEAT = "PSoC 6 smoke heartbeat"
@@ -90,7 +96,7 @@ def main() -> None:
     parser.add_argument("--image", required=True, type=Path)
     parser.add_argument("--port", required=True, help="KitProg3 serial port")
     args = parser.parse_args()
-    lock = Path(gettempdir()) / "ifxhome-cy8ckit-062s2-ai.lock"
+    lock = LOCK_PATH
     try:
         with FileLock(lock, timeout=0, fallback_to_soft=False):
             _test(args)
