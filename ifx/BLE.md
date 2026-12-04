@@ -58,9 +58,11 @@ standalone `nrf52:` platform is rejected until someone builds and tests it.
 - **Reports:** the scan callback runs in the host's RX thread. It copies the
   address, RSSI, type and up to 31 bytes of legacy advertising data into a
   32-entry `k_msgq` and wakes the main loop only when the queue becomes
-  non-empty. The loop drains the queue into the shared `ScanResponseMerger` and
-  `AdvDispatcher`. When the queue is full, reports are counted and the count
-  is logged at warning level at each scan end.
+  non-empty. Each loop pass delivers at most 8 reports to the shared
+  `ScanResponseMerger` and `AdvDispatcher`. If more are queued, it requests
+  another pass at once, so Wi-Fi, the API and timers run between batches.
+  When the queue is full, reports are counted and the count is logged at
+  warning level at each scan end.
 - **Scan response merging:** the Zephyr host reports an advertisement and its
   scan response separately. During an active scan, scannable `ADV_IND` and
   `ADV_SCAN_IND` reports are held until their `SCAN_RSP` arrives. They are
@@ -69,6 +71,20 @@ standalone `nrf52:` platform is rejected until someone builds and tests it.
   floor, the OTA pause and resume, and the runtime active/passive switch are
   ported from `rp2_ble_tracker`. The scan uses no duplicate filter, because
   presence and RSSI consumers need every report.
+- **Intent and re-entrancy:** the tracker records whether scanning is wanted
+  separately from whether the controller is scanning, and only (re)starts the
+  controller while it is wanted. Automations run synchronously while reports
+  are delivered. When one of them calls `stop_scan`, `start_scan` or a mode
+  switch, the intent changes at once, but the controller change waits until
+  that delivery returns. Delivery stops after the report that requested a
+  stop. Reports still queued from a stopped scan are dropped.
+- **Mode switch:** a running scan switches between active and passive by
+  stopping and restarting the controller scan. The new mode is kept only if
+  the restart succeeds. Otherwise the old mode is kept, the scan is marked
+  stopped (`on_scan_end` fires), the request returns false, and the loop
+  retries the start in the old mode after the retry floor.
+- **Seam:** all Zephyr calls are in `bt_host_zephyr.cpp` behind `bt_host.h`.
+  The host C++ tests run the scan state machine against a fake controller.
 - **Address:** `get_adapter_mac()` reports the host identity address, most
   significant byte first.
 
@@ -140,9 +156,9 @@ Build sizes (`arm-zephyr-eabi-size`, Zephyr `ifx-psoc6-v4.5.0-core.1`):
 | Fixture | text | data | bss | Flash used | RAM used |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `test-wifi.zephyr.yaml` | 490,824 | 4,452 | 189,636 | 495,280 B (24.4 %) | 196,184 B (18.7 %) |
-| `test-ble.zephyr.yaml` | 527,712 | 5,300 | 203,568 | 533,016 B (26.2 %) | 206 KB (20.1 %) |
+| `test-ble.zephyr.yaml` | 528,476 | 5,300 | 203,568 | 533,780 B (26.3 %) | 206 KB (20.1 %) |
 
-Bluetooth and the BLE consumers add about 37 KB of flash and 14 KB of RAM. This
+Bluetooth and the BLE consumers add about 38 KB of flash and 14 KB of RAM. This
 includes the 2 KiB enable-thread stack and the 1.3 KiB report queue. The
 tracker does not change `CONFIG_BT_RX_STACK_SIZE` (1200 by default), because
 `zephyr_ble_server` requires a different value. `CONFIG_BT_HOST_CRYPTO` stays at
@@ -155,6 +171,7 @@ its default.
 | Config validation, variant/board gating, overlay, Kconfig and blob request | Unit tests in `tests/unit_tests/components/zephyr/test_zephyr_ble_tracker.py` |
 | Codegen of scan parameters, `BT` and `BT_OBSERVER` | Unit tests |
 | Hub-provider table | `tests/component_tests/ble_device_base/test_hub_binding.py` |
+| Scan control: stop or restart from `on_ble_advertise`, bounded drain, mode-switch failure recovery | Host C++ tests, `script/cpp_unit_test.py zephyr_ble_tracker` (`tests/components/zephyr_ble_tracker/`) |
 | Wi-Fi + tracker + consumers link into one image | Compile, fork CI step "Compile the PSoC 6 Wi-Fi + BLE scanner fixture" |
 | Board DTS branch builds Zephyr's observer sample | Local build only |
 | Controller power-up, patch download, `bt_enable()` success | **Hardware pending** |
@@ -180,6 +197,10 @@ The OTA path is not qualified. Program over SWD only.
      connectable advertisement.
    - Add the Complete Local Name and the 16-bit service UUID `0x181A`.
    - Use `ble_presence: service_uuid: "181A"`.
+   - A Linux host advertiser (BlueZ) with a custom 128-bit service UUID works
+     the same way, in passive mode too, if the UUID is in the advertising data
+     rather than the scan response. Give `ble_presence` and `ble_rssi` the
+     128-bit UUID as `service_uuid:`.
    - A fixed-address beacon, or a Xiaomi LYWSD03MMC with its bind key, can
      use `mac_address:`.
 3. Compile and program `zephyr.hex` with Infineon OpenOCD (`interface/kitprog3.cfg`,
