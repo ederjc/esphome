@@ -392,10 +392,12 @@ Linux HIL bench (octoprobe, A1 kit, Infineon public 1-RX settings kept private):
 - Quiet scene at `motion_threshold: 20.0`: 665 frames at 1.00 Hz over 662 s,
   0 discards, 0 errors, noise statistics above, `presence` stayed off.
   The run was cut short by the reset below.
-- **Open issue:** with radar acquisition active the PSoC resets after
-  342–642 s (all three 30-minute runs). `Reset reason` is `None` and the raw
-  `SRSS_RES_CAUSE`/`RES_CAUSE2` are both `0`, i.e. a POR/BOD/XRES-class reset,
-  not a watchdog or fault. KitProg3 did not re-enumerate. The same kit and
+- **Open issue:** with radar acquisition active the PSoC resets. All three
+  30-minute runs with range processing reset, after 342, 455 and 642 s. The
+  same profile with range processing disabled also reset after 1506 s with
+  `RES_CAUSE=0`, so the FFT processing is not the trigger. `Reset reason` is
+  `None` and the raw `SRSS_RES_CAUSE`/`RES_CAUSE2` are both `0`, i.e. a
+  POR/BOD/XRES-class reset, not a watchdog or fault. KitProg3 did not re-enumerate. The same kit and
   bench with the core image ran 30 minutes without a reset, so the cause is
   tied to radar activity (suspected supply transient). Acquisition resumes
   after the reset. Tracked in
