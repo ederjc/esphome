@@ -16,7 +16,7 @@ import sys
 
 import pytest
 
-from .bench import Bench, exclusive_bench, sha256
+from .bench import Bench, exclusive_bench, hex_extent, sha256
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -76,7 +76,10 @@ def bench(pytestconfig: pytest.Config) -> Iterator[Bench]:
 
 @pytest.fixture(scope="session")
 def recovery_image(pytestconfig: pytest.Config) -> Path:
-    return Path(_required(pytestconfig, "--recovery-image")).resolve(strict=True)
+    image = Path(_required(pytestconfig, "--recovery-image")).resolve(strict=True)
+    # Reject a corrupt recovery image before any test image replaces working firmware
+    hex_extent(image)
+    return image
 
 
 EVIDENCE = pytest.StashKey[dict]()

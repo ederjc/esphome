@@ -128,15 +128,17 @@ SOUND_METRIC = re.compile(r"slot([01]) (peak|RMS)_dBFS=(\S+)")
 SOUND_MARK = re.compile(r"(START|STOP) run=(\d+)")
 
 
-def _sound_level_runs(lines: list[str]) -> tuple[dict, list[str]]:
+def _sound_level_runs(lines: list[str]) -> tuple[dict, list[dict]]:
     """Split the sound_level transcript into runs and stopped gaps.
 
-    Returns per-run, per-slot pair counts and finite RMS values, plus a list of
-    protocol violations: values in a gap other than NaN, gaps in which a metric
-    of a slot never reported NaN, and unpaired or out-of-order markers.
+    Returns per-run, per-slot counts of valid peak/RMS pairs and finite RMS
+    values, plus structured protocol violations (no console text): any value
+    other than NaN while stopped, a gap in which a metric never reported NaN,
+    invalid pairs during capture, and out-of-order markers. A valid pair is
+    finite or coherent digital silence (both -inf).
     """
     runs: dict[int, dict[int, dict]] = {}
-    problems: list[str] = []
+    problems: list[dict] = []
     run: int | None = None
     gap: int | None = None
     gap_nans: set[tuple[int, str]] = set()
@@ -145,7 +147,11 @@ def _sound_level_runs(lines: list[str]) -> tuple[dict, list[str]]:
     def close_gap() -> None:
         if gap is not None and len(gap_nans) != 4:
             problems.append(
-                f"gap after run {gap} lacks NaN for {4 - len(gap_nans)} metrics"
+                {
+                    "kind": "gap_without_nan",
+                    "after_run": gap,
+                    "missing": 4 - len(gap_nans),
+                }
             )
 
     for line in lines:
@@ -154,13 +160,13 @@ def _sound_level_runs(lines: list[str]) -> tuple[dict, list[str]]:
             if kind == "START":
                 close_gap()
                 if run is not None or number != len(runs) + 1:
-                    problems.append(f"unexpected {line!r}")
+                    problems.append({"kind": "unexpected_start", "run": number})
                 run, gap = number, None
                 runs[number] = {slot: {"pairs": 0, "finite": []} for slot in (0, 1)}
                 peak.clear()
             else:
                 if run != number:
-                    problems.append(f"unexpected {line!r}")
+                    problems.append({"kind": "unexpected_stop", "run": number})
                 run, gap = None, number
                 gap_nans = set()
             continue
@@ -172,21 +178,38 @@ def _sound_level_runs(lines: list[str]) -> tuple[dict, list[str]]:
             continue
         slot, kind, value = int(metric[1]), metric[2], float(metric[3])
         if run is None:
-            # Before the first START only NaN is allowed; in a gap, only NaN
+            # Before the first START and in every gap only NaN is allowed
             if not math.isnan(value):
-                problems.append(f"publication while stopped: {line!r}")
+                problems.append(
+                    {
+                        "kind": "published_while_stopped",
+                        "after_run": gap,
+                        "slot": slot,
+                        "metric": kind,
+                    }
+                )
             elif gap is not None:
                 gap_nans.add((slot, kind))
             continue
         if kind == "peak":
+            if slot in peak:
+                problems.append({"kind": "unpaired_peak", "run": run, "slot": slot})
             peak[slot] = value
-        elif slot in peak:
-            stats = runs[run][slot]
+            continue
+        if slot not in peak:
+            problems.append({"kind": "unpaired_rms", "run": run, "slot": slot})
+            continue
+        pair = (peak.pop(slot), value)
+        stats = runs[run][slot]
+        if all(math.isfinite(v) for v in pair):
             stats["pairs"] += 1
-            if math.isfinite(peak.pop(slot)) and math.isfinite(value):
-                stats["finite"].append(value)
+            stats["finite"].append(value)
+        elif all(math.isinf(v) and v < 0 for v in pair):
+            stats["pairs"] += 1
+        else:
+            problems.append({"kind": "invalid_pair", "run": run, "slot": slot})
     if run is not None:
-        problems.append(f"run {run} never stopped")
+        problems.append({"kind": "run_not_stopped", "run": run})
     return runs, problems
 
 

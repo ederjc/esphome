@@ -40,20 +40,37 @@ def sha256(path: Path) -> str:
 
 
 def hex_extent(image: Path) -> tuple[int, int]:
-    """Return [start, end) of an Intel HEX image, which must lie in the app slot."""
+    """Validate an Intel HEX image and return its [start, end) extent.
+
+    Every record checksum and the EOF record are checked, and the data must lie
+    in the application slot, so that a corrupt file is rejected before any flash
+    is touched.
+    """
     base = 0
     start, end = None, 0
-    for record in image.read_text(encoding="ascii").split():
-        count = int(record[1:3], 16)
-        kind = int(record[7:9], 16)
+    eof = False
+    for number, record in enumerate(image.read_text(encoding="ascii").split(), 1):
+        try:
+            if eof or record[0] != ":":
+                raise ValueError
+            raw = bytes.fromhex(record[1:])
+        except (IndexError, ValueError):
+            raise ValueError(f"{image}: malformed record {number}") from None
+        if len(raw) < 5 or len(raw) != raw[0] + 5 or sum(raw) & 0xFF:
+            raise ValueError(f"{image}: bad length or checksum in record {number}")
+        count, kind, data = raw[0], raw[3], raw[4:-1]
         if kind == 0:
-            address = base + int(record[3:7], 16)
+            address = base + (raw[1] << 8 | raw[2])
             start = address if start is None else min(start, address)
             end = max(end, address + count)
+        elif kind == 1:
+            eof = True
         elif kind == 2:
-            base = int(record[9:13], 16) << 4
+            base = int.from_bytes(data, "big") << 4
         elif kind == 4:
-            base = int(record[9:13], 16) << 16
+            base = int.from_bytes(data, "big") << 16
+    if not eof:
+        raise ValueError(f"{image}: missing EOF record")
     if start is None or start < APP_START or end > STORAGE_START:
         raise ValueError(f"{image} is not confined to the application slot")
     return start, end
@@ -170,17 +187,22 @@ class Bench:
         )
 
     def program_recovery(self, image: Path) -> tuple[int, int]:
-        """Program the recovery image after erasing the rest of the application slot.
+        """Program the recovery image, then erase the rest of the application slot.
 
-        Erasing up to the settings partition removes code that this or any
-        earlier test image left beyond the recovery image. Returns the erased range.
+        The image is programmed and verified first, so a rejected file never
+        leaves an erased slot. Erasing up to the settings partition removes code
+        that any earlier test image left beyond it. Returns the erased range.
         """
         image = image.resolve(strict=True)
         _, end = hex_extent(image)
         tail = (_align_up(end), STORAGE_START)
+        erase = (
+            f"; flash erase_address {tail[0]:#x} {tail[1] - tail[0]:#x}"
+            if tail[1] > tail[0]
+            else ""
+        )
         self._openocd(
-            f"init; reset halt; flash erase_address {tail[0]:#x} {tail[1] - tail[0]:#x}; "
-            f"program {self._image_arg(image)} verify; shutdown"
+            f"init; reset halt; program {self._image_arg(image)} verify{erase}; shutdown"
         )
         return tail
 
