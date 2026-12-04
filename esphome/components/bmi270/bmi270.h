@@ -13,6 +13,7 @@
 namespace esphome::bmi270 {
 
 static constexpr uint8_t BMI270_REG_CHIP_ID = 0x00;
+static constexpr uint8_t BMI270_REG_ERR_REG = 0x02;
 static constexpr uint8_t BMI270_REG_STATUS = 0x03;
 static constexpr uint8_t BMI270_REG_DATA_8 = 0x0C;   // ACC_X LSB
 static constexpr uint8_t BMI270_REG_DATA_14 = 0x12;  // GYR_X LSB
@@ -49,6 +50,7 @@ static constexpr uint8_t BMI270_REG_CMD = 0x7E;
 
 // Register values and bitfields
 static constexpr uint8_t BMI270_CMD_SOFT_RESET = 0xB6;
+static constexpr uint8_t BMI270_ERR_REG_FATAL_ERR = 0x01;
 static constexpr uint8_t BMI270_PWR_CONF_ADV_POWER_SAVE_OFF = 0x00;
 static constexpr uint8_t BMI270_PWR_CONF_FIFO_SELF_WAKEUP = 0x02;
 static constexpr uint8_t BMI270_INIT_CTRL_LOAD_START = 0x00;
@@ -141,6 +143,7 @@ class BMI270Component final : public motion::MotionComponent, public i2c::I2CDev
 
  protected:
   bool update_data(motion::MotionData &data) override;
+  void clear_fatal_error_();
   bool load_config_file_();
 #ifdef USE_BMI270_BMM150
   // Returns the step that failed, or nullptr once the BMM150 is running

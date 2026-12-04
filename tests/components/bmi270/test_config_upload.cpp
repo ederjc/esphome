@@ -19,6 +19,7 @@ class Bmi270Bus final : public i2c::I2CBus {
   std::array<uint8_t, 128> regs{};
   std::array<uint8_t, sizeof(BMI270_CONFIG_FILE)> config_memory{};
   unsigned upload_writes{0};
+  unsigned soft_resets{0};
 
   Bmi270Bus() {
     this->regs[BMI270_REG_CHIP_ID] = BMI270_CHIP_ID_VALUE;
@@ -39,6 +40,10 @@ class Bmi270Bus final : public i2c::I2CBus {
         if (offset + size - 1 > this->config_memory.size())
           return i2c::ERROR_INVALID_ARGUMENT;
         std::memcpy(this->config_memory.data() + offset, data + 1, size - 1);
+      } else if (reg == BMI270_REG_CMD && data[1] == BMI270_CMD_SOFT_RESET) {
+        this->regs[BMI270_REG_CHIP_ID] = BMI270_CHIP_ID_VALUE;
+        this->regs[BMI270_REG_ERR_REG] = 0;
+        ++this->soft_resets;
       } else {
         for (size_t i = 1; i < size; i++)
           this->regs[(reg + i - 1) & 0x7F] = data[i];
@@ -62,6 +67,32 @@ TEST(BMI270ConfigUpload, UploadsTheWholeConfigFileInOrder) {
   EXPECT_EQ(bus.regs[BMI270_REG_INIT_CTRL], BMI270_INIT_CTRL_LOAD_DONE);
   // One INIT_ADDR write and one INIT_DATA write per burst
   EXPECT_EQ(bus.upload_writes, 2 * ((sizeof(BMI270_CONFIG_FILE) + MAX_BURST - 1) / MAX_BURST));
+}
+
+TEST(BMI270Setup, RecoversFromLatchedFatalError) {
+  Bmi270Bus bus;
+  bus.regs[BMI270_REG_CHIP_ID] = 0x20;
+  bus.regs[BMI270_REG_ERR_REG] = BMI270_ERR_REG_FATAL_ERR;
+  BMI270Component imu;
+  imu.set_i2c_bus(&bus);
+  imu.set_i2c_address(0x68);
+  imu.setup();
+
+  EXPECT_FALSE(imu.is_failed());
+  // The recovery reset plus the regular one in setup()
+  EXPECT_EQ(bus.soft_resets, 2u);
+}
+
+TEST(BMI270Setup, WrongChipWithoutFatalErrorIsNotReset) {
+  Bmi270Bus bus;
+  bus.regs[BMI270_REG_CHIP_ID] = 0x20;
+  BMI270Component imu;
+  imu.set_i2c_bus(&bus);
+  imu.set_i2c_address(0x68);
+  imu.setup();
+
+  EXPECT_TRUE(imu.is_failed());
+  EXPECT_EQ(bus.soft_resets, 0u);
 }
 
 }  // namespace esphome::bmi270::testing
