@@ -114,6 +114,11 @@ jobs:
         run: |
           yamllint tests/components/infineon/test-bmi270.zephyr.yaml
           python -m esphome compile tests/components/infineon/test-bmi270.zephyr.yaml
+      - name: Compile the PSoC 6 SAR ADC fixture
+        if: steps.smoke.outputs.enabled == 'true'
+        run: |
+          yamllint tests/components/infineon/test-adc.zephyr.yaml
+          python -m esphome compile tests/components/infineon/test-adc.zephyr.yaml
       - name: Compile BMM350 firmware
         run: python -m esphome compile "$BMM350_SMOKE_CONFIG"
       - name: Compile onboard radar SPI identification

@@ -1,0 +1,38 @@
+esphome:
+  name: psoc6-adc-smoke
+  on_boot:
+    priority: -100
+    then:
+      - logger.log:
+          level: INFO
+          tag: adc_smoke
+          format: ADC smoke boot
+
+infineon:
+  variant: CY8C624A
+  board: cy8ckit_062s2_ai
+  framework:
+    source:
+      type: git
+      url: https://github.com/ederjc/zephyr.git
+      ref: ifx-psoc6-v4.5.0-core.1
+
+logger:
+  hardware_uart: UART0  # SCB5 through KitProg3; the ADC disables SCB1 on P10.0/P10.1.
+
+# SAR ADC SARMUX pads; the measurable range is 0 V to 2.4 V (2 * 1.2 V bandgap).
+sensor:
+  - platform: adc
+    pin: P10.1
+    name: ADC P10.1
+    update_interval: 1s
+    samples: 4
+    on_value:
+      - lambda: ESP_LOGI("adc_smoke", "ADC P10.1 voltage=%.4f V", x);
+  - platform: adc
+    pin: P10.2
+    name: ADC P10.2 raw
+    raw: true
+    update_interval: 1s
+    on_value:
+      - lambda: ESP_LOGI("adc_smoke", "ADC P10.2 raw=%.0f", x);
