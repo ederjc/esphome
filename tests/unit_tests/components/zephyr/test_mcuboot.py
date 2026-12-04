@@ -363,9 +363,82 @@ def test_logical_offset_signed_capacity(tmp_path: Path, size: int) -> None:
 
 
 @pytest.mark.parametrize(
+    "args",
+    [
+        "-M58",
+        "-M 58",
+        "--max-sectors 58",
+        "--max-sectors=58",
+        "-cM58",
+        "-c -M 58",
+        "--max-sectors 128 -M58",
+        "--pad-sig -M58 --sha 256",
+    ],
+)
+@pytest.mark.parametrize("size", [_PSOC6_SIGNABLE, _PSOC6_SIGNABLE + 1])
+def test_max_sectors_spellings_share_the_signing_limit(
+    tmp_path: Path, args: str, size: int
+) -> None:
+    """Every form imgtool reads as --max-sectors 58 gives the 858,624-byte limit."""
+    image = _mcuboot_build(tmp_path, _LOGICAL_BOOT, size)
+    _mcuboot_dir(tmp_path, _psoc6_logical_edt())
+    _uploader_config(
+        tmp_path,
+        _LOGICAL_APP.replace('"--max-sectors 58"', f'"{args}"'),
+    )
+    with patch(_LOAD_EDTLIB):
+        if size == _PSOC6_SIGNABLE:
+            check_mcuboot_swap_limit(tmp_path, image)
+        else:
+            with pytest.raises(EsphomeError, match="can only sign 858624 bytes"):
+                check_mcuboot_swap_limit(tmp_path, image)
+
+
+@pytest.mark.parametrize(
+    ("args", "options"),
+    [
+        ("-M58", {"--max-sectors": ["58"]}),
+        ("-M=58", {"--max-sectors": ["=58"]}),
+        ("-cM 58", {"--clear": [], "--max-sectors": ["58"]}),
+        ("-kfoo.key", {"--key": ["foo.key"]}),
+        ("-ck foo.key", {"--clear": [], "--key": ["foo.key"]}),
+        ("--key=a --key b", {"--key": ["b"]}),
+        ("--custom-tlv 0xa0 x", {"--custom-tlv": ["0xa0", "x"]}),
+        ("--custom-tlv=0xa0 x", {"--custom-tlv": ["0xa0", "x"]}),
+        ("-M -5", {"--max-sectors": ["-5"]}),
+        ("", {}),
+    ],
+)
+def test_imgtool_options_parse_like_click(
+    args: str, options: dict[str, list[str]]
+) -> None:
+    assert mcuboot.imgtool_options(args) == options
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        ("-M", "needs 1 value"),
+        ("--custom-tlv 0xa0", "needs 2 value"),
+        ("--pad=yes", "does not take a value"),
+        ("--max-sector 58", "no option --max-sector"),
+        ("-Z", "no option -Z"),
+        ("-cZ", "no option -Z"),
+        ("58", "unexpected argument"),
+        ("-- -M58", "unexpected argument '--'"),
+    ],
+)
+def test_imgtool_options_reject_what_imgtool_rejects(args: str, message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        mcuboot.imgtool_options(args)
+
+
+@pytest.mark.parametrize(
     ("args", "limit"),
     [
         ("", 0xE8000 - (128 * 3 * 512 + 4 * 512 + 512)),
+        ('"-M58"', _PSOC6_SIGNABLE),
+        ('"-S 0xE4000 -M58"', 0xE4000 - (58 * 3 * 512 + 4 * 512 + 512)),
         ('"--max-sectors=58"', _PSOC6_SIGNABLE),
         ('"-M 58 --max-align 1024"', 0xE8000 - (58 * 3 * 512 + 4 * 1024 + 1024)),
         ('"--overwrite-only"', 0xE8000 - (2 * 512 + 512)),

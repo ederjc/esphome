@@ -152,24 +152,129 @@ def _mcuboot_swap_limit(
     return trailer_off - padding
 
 
-def _imgtool_args(uploader: dict[str, str]) -> dict[str, str | bool]:
+# imgtool sign's options (scripts/imgtool/main.py): long name to the number of
+# values it takes, and the short aliases
+_IMGTOOL_SIGN_OPTIONS = {
+    **dict.fromkeys(
+        (
+            "--non-bootable",
+            "--save-enctlv",
+            "--clear",
+            "--overwrite-only",
+            "--confirm",
+            "--test",
+            "--pad",
+            "--pad-header",
+            "--pad-sig",
+            "--pure",
+        ),
+        0,
+    ),
+    **dict.fromkeys(
+        (
+            "--erased-val",
+            "--hex-addr",
+            "--load-addr",
+            "--rom-fixed",
+            "--encrypt",
+            "--encrypt-keylen",
+            "--compression",
+            "--endian",
+            "--boot-record",
+            "--max-sectors",
+            "--slot-size",
+            "--header-size",
+            "--dependencies",
+            "--security-counter",
+            "--version",
+            "--align",
+            "--max-align",
+            "--public-key-format",
+            "--key",
+            "--fix-sig",
+            "--fix-sig-pubkey",
+            "--sig-out",
+            "--sha",
+            "--hmac-sha",
+            "--vector-to-sign",
+            "--vid",
+            "--cid",
+        ),
+        1,
+    ),
+    "--custom-tlv": 2,
+    "--custom-tlv-file": 2,
+}
+_IMGTOOL_SHORT_OPTIONS = {
+    "R": "--erased-val",
+    "x": "--hex-addr",
+    "L": "--load-addr",
+    "F": "--rom-fixed",
+    "E": "--encrypt",
+    "c": "--clear",
+    "e": "--endian",
+    "M": "--max-sectors",
+    "S": "--slot-size",
+    "H": "--header-size",
+    "d": "--dependencies",
+    "s": "--security-counter",
+    "v": "--version",
+    "k": "--key",
+}
+# Options that choose the signing key or replace the signature
+IMGTOOL_KEY_OPTIONS = ("--key", "--fix-sig", "--fix-sig-pubkey")
+
+
+def imgtool_options(extra_args: str) -> dict[str, list[str]]:
+    """The imgtool sign options in an MCUBOOT_EXTRA_IMGTOOL_ARGS value.
+
+    Parsed as imgtool's click parser does: --name=value or --name value, -Nvalue
+    or -N value, flags clustered with a short option (-cM58), and the last of a
+    repeated option winning. Returns long names to their values, [] for flags.
+    Raises ValueError for anything imgtool would reject or misread here: unknown
+    options, missing values and positional arguments.
+    """
+    args = shlex.split(extra_args)
+    options: dict[str, list[str]] = {}
+
+    def take(name: str, inline: str | None) -> None:
+        count = _IMGTOOL_SIGN_OPTIONS[name]
+        values = [] if inline is None else [inline]
+        if count == 0 and values:
+            raise ValueError(f"{name} does not take a value")
+        while len(values) < count:
+            if not args:
+                raise ValueError(f"{name} needs {count} value(s)")
+            values.append(args.pop(0))
+        options[name] = values
+
+    while args:
+        arg = args.pop(0)
+        if arg.startswith("--") and arg != "--":
+            name, sep, inline = arg.partition("=")
+            if name not in _IMGTOOL_SIGN_OPTIONS:
+                raise ValueError(f"imgtool sign has no option {name}")
+            take(name, inline if sep else None)
+        elif arg.startswith("-") and len(arg) > 1 and arg != "--":
+            for index, char in enumerate(arg[1:], 2):
+                name = _IMGTOOL_SHORT_OPTIONS.get(char)
+                if name is None:
+                    raise ValueError(f"imgtool sign has no option -{char}")
+                if _IMGTOOL_SIGN_OPTIONS[name]:
+                    take(name, arg[index:] or None)
+                    break
+                take(name, None)
+        else:
+            raise ValueError(f"unexpected argument {arg!r}")
+    return options
+
+
+def _imgtool_args(uploader: dict[str, str]) -> dict[str, list[str]]:
     """Options from the application's CONFIG_MCUBOOT_EXTRA_IMGTOOL_ARGS."""
     value = uploader.get("CONFIG_MCUBOOT_EXTRA_IMGTOOL_ARGS", "")
     if len(value) >= 2 and value[0] == value[-1] == '"':
         value = value[1:-1].replace('\\"', '"').replace("\\\\", "\\")
-    options: dict[str, str | bool] = {}
-    args = shlex.split(value)
-    for index, arg in enumerate(args):
-        name, sep, inline = arg.partition("=")
-        name = {"-M": "--max-sectors"}.get(name, name)
-        if name == "--overwrite-only":
-            options[name] = True
-        elif name in ("--max-sectors", "--max-align", "--align"):
-            if sep:
-                options[name] = inline
-            elif index + 1 < len(args):
-                options[name] = args[index + 1]
-    return options
+    return imgtool_options(value)
 
 
 def _imgtool_signing_limit(
@@ -184,10 +289,13 @@ def _imgtool_signing_limit(
     not MCUboot, sets the limit. Encryption keys are not counted.
     """
     try:
-        options = _imgtool_args(uploader)
+        parsed = _imgtool_args(uploader)
+        options = {name: values[0] for name, values in parsed.items() if values}
         align = int(options.get("--align", write_size))
         max_sectors = int(options.get("--max-sectors", _BOOT_DEFAULT_MAX_IMG_SECTORS))
         max_align = int(options.get("--max-align", max(_BOOT_DEFAULT_MAX_ALIGN, align)))
+        # Zephyr passes --slot-size before the extra arguments, so theirs wins
+        slot_size = int(options.get("--slot-size", str(slot_size)), 0)
     except ValueError as err:
         raise EsphomeError(
             "Cannot verify the MCUboot signing limit: "
@@ -196,7 +304,7 @@ def _imgtool_signing_limit(
     if align not in _IMGTOOL_ALIGNMENTS:
         return None  # imgtool rejects the alignment itself
     magic = _align_up(_BOOT_MAGIC_SZ, max_align)
-    if options.get("--overwrite-only"):
+    if "--overwrite-only" in parsed:
         return slot_size - (2 * max_align + magic)
     status = max_sectors * _IMGTOOL_STATUS_STATE_COUNT * align
     return slot_size - (status + 4 * max_align + magic)
