@@ -1,8 +1,9 @@
 # CY8CKIT-062S2-AI stereo PDM feasibility
 
-**The A1 stereo capture and restart smoke test passed.** The pdm.2 driver was
-bench-verified on A1: the PDM stereo and sound-level smoke tests both PASSED.
-pdm.3 adds reader wakeups and is not yet bench-verified.
+**PDM.3 passed the A1 hardware smoke tests.** PDM stereo and sound-level each
+passed three fresh runs. The stereo stream delivered approximately 15.6 kframes/s
+with activity in both logical channels; stopped intervals produced no callbacks.
+The credential-free core image was restored and emitted fresh heartbeats.
 This is a deliberately single-board downstream Zephyr driver plus a separate,
 API-based ESPHome `microphone: platform: zephyr_dmic` backend. Its supported
 contract is deliberately restricted to this synchronous PDMv1 driver and board,
@@ -14,8 +15,9 @@ implementation of Zephyr's existing MXPDM v2 driver.
 The verified public schematic **630-60699-01 revision 03, sheet 10** has two
 IM72D128V01XTMA1 microphones, **U4 and U5**. They share P10.4 (PDMCLK) and
 P10.5 (PDMDATA), with opposite clock-edge selects. Both channels must work.
-Channel 0/1 are converter left/right; physical U4/U5 attribution and edge order
-still require bench verification. Do not describe this as a single microphone.
+Channel 0/1 are converter left/right. A1 hardware cover/tap tests using
+aggregate dBFS metrics verified that U4 maps to channel 1/right and U5 maps to
+channel 0/left. No PCM was retained. Do not describe this as a single microphone.
 
 CY8C624ABZI-S2D44 has `CY_IP_MXAUDIOSS_VERSION == 1`, PDM0 at `0x40a00000`,
 and interrupt 157. Its exact 124-BGA pin map selects HSIOM 21 for both signals.
@@ -75,8 +77,8 @@ explicit capture error.
 
 Plain PCM audio and MicrophoneSource selection/gain conversion now work without
 ESP-IDF libraries on Zephyr. Codec requests fail explicitly; the ESP32 codec and
-conversion paths remain unchanged. `sound_level` portability is a separate,
-unstaged, unverified work item; it is not enabled by this fixture.
+conversion paths remain unchanged. This stereo fixture does not enable
+`sound_level`; the separate sound-level fixture is described below.
 
 ## Deliverables and evidence
 
@@ -127,14 +129,9 @@ unstaged, unverified work item; it is not enabled by this fixture.
   Outputs are in `.pdm-workspace/board-build/zephyr/zephyr.{elf,hex,bin}`.
   With tag `ifx-psoc6-v4.5.0-pdm.3` the deterministic-sequencer build footprint
   is 89,208 bytes flash, 31,756 bytes RAM. Both generated pinmux values and
-  their actual controller phandles passed compile-time assertions. pdm.3 bench
-  HEX SHA-256:
-  `99FA1CF745F530D546288398A333FACBF1D9E4F721B73B74481B2285A7C621D2`
-  (not yet run on hardware). The pdm.2 bench HEX
-  `32311A337FD31E195A89264A889D3854BDD0A942F1895481BE6ECDED2076B758`
-  passed the PDM stereo and sound-level smoke tests. The detailed hardware
-  evidence below is for the pdm.1 image
-  `C866E758B0EB00CA99151B2CF5119E8F5B659BB2AE5648D77645242002398EC8`.
+  their actual controller phandles passed compile-time assertions. The PDM.3
+  bench HEX SHA-256 is
+  `99FA1CF745F530D546288398A333FACBF1D9E4F721B73B74481B2285A7C621D2`.
   The earlier `3D877457...` HEX is held: its independently scheduled interval
   could race boot/startup. Do not flash it.
   The earlier `0A990278...` HEX used wrong ACT_5 pinmux: do not flash saved copies.
@@ -163,8 +160,9 @@ paths. Never use a shared-module junction with the ESPHome local installer.
 
 ## Hardware smoke test
 
-After peer review, flash only the credential-free HEX to the shared kit using
-the parent's existing authorized procedure. The deterministic sequencer takes
+The PDM.3 bench HEX completed this protocol on A1. For a future rerun, after
+peer review, flash only the credential-free HEX to the shared kit using the
+parent's existing authorized procedure. The deterministic sequencer takes
 approximately 34 seconds after boot; wait for explicit completion. Require:
 
 1. Correct stereo shape (640 bytes = 160 frames), no DMIC errors or resets.
@@ -193,15 +191,19 @@ audio. Acceptance is limited to PCM shape, two active slots, stopped-callback
 silence and resumed delivery. Synthetic driver tests prove software behavior
 with injected data, not physical FIFO order or absence of stale hardware data.
 
-On A1, the exact `C866E758...` HEX delivered a valid window for each of the
-three fresh runs, with 78,240 to 78,400 stereo frames per window over 5,006
-to 5,008 ms. Both slots had nonzero counts in each window and capture resumed
-twice. The fixture reported zero callbacks during STOP. OpenOCD verified the
-3,584-byte tail scrub and restoration of the known-good core; the core emitted
-three fresh heartbeats. [Bench evidence](https://github.com/ederjc/esphome/issues/6#issuecomment-7230211516).
+On A1, the stereo and separate sound-level firmware fixtures each passed three
+fresh runs with PDM.3. Stereo delivery was approximately 15.6 kframes/s, both
+logical channels had nonzero samples, capture resumed after each restart, and the fixture
+reported zero callbacks during STOP. The credential-free core image was
+restored and emitted fresh heartbeats. No room audio was saved, transmitted, or
+published. Separate physical cover/tap runs mapped U4 to PDM channel 1/right
+and U5 to channel 0/left using only aggregate dBFS metrics; no PCM was saved or
+transmitted. [Bench evidence](https://github.com/ederjc/esphome/issues/6#issuecomment-7247515816)
+and [physical attribution evidence](https://github.com/ederjc/esphome/issues/28).
 
 This does not prove uninterrupted 10-second delivery, an exact clock
-frequency, acoustic independence, or physical U4/U5 attribution.
+frequency, or acoustic independence. Physical U4/U5 attribution was verified
+separately as described above.
 
 ## Public source references (inspected from the pinned local public cache)
 
