@@ -73,7 +73,8 @@ jobs:
           tests=(tests/unit_tests/components/zephyr
                  tests/unit_tests/test_platform_hooks.py
                  tests/unit_tests/test_stacktrace.py
-                 tests/unit_tests/components/test_bmm350.py)
+                 tests/unit_tests/components/test_bmm350.py
+                 tests/unit_tests/components/test_zephyr_pwm.py)
           if [[ -d tests/unit_tests/components/infineon ]]; then
             tests+=(tests/unit_tests/components/infineon)
           fi
@@ -119,6 +120,11 @@ jobs:
         run: |
           yamllint tests/components/infineon/test-adc.zephyr.yaml
           python -m esphome compile tests/components/infineon/test-adc.zephyr.yaml
+      - name: Compile the PSoC 6 TCPWM PWM fixture
+        if: steps.smoke.outputs.enabled == 'true'
+        run: |
+          yamllint tests/components/infineon/test-pwm.zephyr.yaml
+          python -m esphome compile tests/components/infineon/test-pwm.zephyr.yaml
       - name: Compile BMM350 firmware
         run: python -m esphome compile "$BMM350_SMOKE_CONFIG"
       - name: Compile onboard radar SPI identification

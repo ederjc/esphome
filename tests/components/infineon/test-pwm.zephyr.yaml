@@ -1,0 +1,49 @@
+esphome:
+  name: psoc6-pwm-smoke
+  on_boot:
+    priority: -100
+    then:
+      - output.set_level:
+          id: pwm_p9_6
+          level: 25%
+      - output.set_level:
+          id: pwm_led0
+          level: 10%
+      - logger.log:
+          level: INFO
+          tag: pwm_smoke
+          format: PWM smoke boot P9.6=1kHz/25%%
+
+infineon:
+  variant: CY8C624A
+  board: cy8ckit_062s2_ai
+  framework:
+    source:
+      type: git
+      url: https://github.com/ederjc/zephyr.git
+      # TCPWM v1 PWM driver and PSoC 6 TCPWM nodes; replace with a tag once tagged.
+      ref: feat/psoc6-tcpwm-pwm
+
+logger:
+  hardware_uart: UART0  # SCB5 through KitProg3; the ADC disables SCB1 on P10.0/P10.1.
+
+output:
+  # TCPWM0 counter 0, line output.
+  - platform: zephyr_pwm
+    id: pwm_p9_6
+    pin: P9.6
+    frequency: 1kHz
+  # User LED0 (active high): TCPWM0 counter 5, line_compl output.
+  - platform: zephyr_pwm
+    id: pwm_led0
+    pin: P5.3
+    frequency: 1kHz
+
+sensor:
+  - platform: adc
+    pin: P10.1
+    name: ADC P10.1
+    update_interval: 1s
+    samples: 4
+    on_value:
+      - lambda: ESP_LOGI("pwm_smoke", "ADC P10.1 voltage=%.4f V", x);
