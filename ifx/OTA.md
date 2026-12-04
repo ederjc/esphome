@@ -21,12 +21,16 @@ flash rows.
 The app image can be at most **858,624 bytes**. MCUboot could swap in
 868,352 bytes, but imgtool reserves three status writes per logical sector
 where swap-using-offset needs two, so it refuses larger images. The build
-reports the size against this limit and fails above it.
+reports the size against this limit and fails above it. The limit follows
+`MCUBOOT_EXTRA_IMGTOOL_ARGS` (by default `--max-sectors 58`), parsed as
+imgtool parses it: `-M58`, `-M 58`, `-cM58` and `--max-sectors=58` all count.
 
 After every build, ESPHome reads MCUboot's and the app's devicetrees. The
 build fails if they disagree or if any two partitions on the internal flash
-overlap. This includes the boot, storage and `zephyr,settings-partition`
-partitions, for example from a user `overlays:` entry.
+overlap. It finds partitions as Zephyr's flash map does, wherever they are in
+the devicetree: the boot, storage and `zephyr,settings-partition` partitions,
+and any other, for example from a user `overlays:` entry. A
+`zephyr,settings-partition` outside the flash map also fails the build.
 
 ## Signing key
 
@@ -50,25 +54,33 @@ infineon:
 Create a key with `imgtool keygen -t ecdsa-p256 -k keys/my-device.pem`.
 Keep it out of version control and back it up: a device accepts updates
 only from that key, and you can replace MCUboot only with a debug probe.
-`signing_key` is relative to the YAML file.
+A relative `signing_key` path is relative to the YAML file.
 
 Key-file `kconfig_options` are rejected (`SB_CONFIG_BOOT_SIGNATURE_KEY_FILE`,
-`BOOT_SIGNATURE_KEY_FILE`, `MCUBOOT_SIGNATURE_KEY_FILE`). After the build,
-ESPHome checks that sysbuild, MCUboot and the app signing all used the
-configured key. `insecure_development_key: true` logs a warning at
+`BOOT_SIGNATURE_KEY_FILE`, `MCUBOOT_SIGNATURE_KEY_FILE`), and so are
+`--key`, `--fix-sig` and `--fix-sig-pubkey` in `MCUBOOT_EXTRA_IMGTOOL_ARGS`,
+in any form: Zephyr passes those arguments after its own `--key`, so imgtool
+would sign with theirs. After the build, ESPHome checks that sysbuild,
+MCUboot and the app signing all used the configured key. Then it runs the
+build's `imgtool verify` with MCUboot's key on `zephyr.signed.bin` and
+`zephyr.signed.hex`. `insecure_development_key: true` logs a warning at
 validation and names the development key after the build. The CI fixture
 [`ota-ci.yaml`](ota-ci.yaml) uses it; never flash such a build to a device
 that should reject test images.
 
 ## Downloads
 
-MCUboot does not boot the unsigned `zephyr.hex`, so MCUboot builds do not
-offer it. The build writes `zephyr.factory.hex` next to the app. It holds
+MCUboot does not boot the unsigned `zephyr.hex`, so MCUboot builds, as
+recorded in the app's `.config`, never offer it. The build writes `zephyr.factory.hex` next to the app. It holds
 MCUboot, the CM0+ image and the signed app; any overlap fails the merge.
 Program it with a debug probe as described in
 [hardware testing](HARDWARE_TESTING.md). A build with
 `--skip-bootloader` writes no factory HEX, because its MCUboot image may be
 stale. `zephyr.signed.bin` is the image for OTA.
+
+A build that fails a slot, signing or key check deletes its signed images
+and the factory HEX, so nothing that failed a check can be downloaded,
+flashed or uploaded.
 
 ## Confirmation and rollback
 
