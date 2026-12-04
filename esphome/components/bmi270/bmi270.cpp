@@ -24,10 +24,11 @@ static constexpr size_t MAX_I2C_BUFFER_SIZE = 256;
 
 void BMI270Component::clear_fatal_error_() {
   // ERR_REG.fatal_err survives host resets, and CHIP_ID then reads 0x20 instead of 0x24 until the sensor is
-  // soft-reset or power-cycled. Only act on a mismatching ID with the fatal flag set.
+  // soft-reset or power-cycled. Act only on that exact signature, so other chips (e.g. a BMI160, which shares the
+  // addresses and reset command) are never written.
   uint8_t chip_id = 0;
   uint8_t err = 0;
-  if (!this->read_byte(BMI270_REG_CHIP_ID, &chip_id) || chip_id == BMI270_CHIP_ID_VALUE ||
+  if (!this->read_byte(BMI270_REG_CHIP_ID, &chip_id) || chip_id != BMI270_CHIP_ID_FATAL_ERR ||
       !this->read_byte(BMI270_REG_ERR_REG, &err) || (err & BMI270_ERR_REG_FATAL_ERR) == 0)
     return;
   ESP_LOGW(TAG, "Fatal error latched (CHIP_ID 0x%02X, ERR_REG 0x%02X); soft-resetting", chip_id, err);

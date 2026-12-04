@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstring>
+#include <utility>
 #include "esphome/components/bmi270/bmi270.h"
 #include "esphome/components/bmi270/bmi270_config.h"
 
@@ -71,7 +72,7 @@ TEST(BMI270ConfigUpload, UploadsTheWholeConfigFileInOrder) {
 
 TEST(BMI270Setup, RecoversFromLatchedFatalError) {
   Bmi270Bus bus;
-  bus.regs[BMI270_REG_CHIP_ID] = 0x20;
+  bus.regs[BMI270_REG_CHIP_ID] = BMI270_CHIP_ID_FATAL_ERR;
   bus.regs[BMI270_REG_ERR_REG] = BMI270_ERR_REG_FATAL_ERR;
   BMI270Component imu;
   imu.set_i2c_bus(&bus);
@@ -83,16 +84,20 @@ TEST(BMI270Setup, RecoversFromLatchedFatalError) {
   EXPECT_EQ(bus.soft_resets, 2u);
 }
 
-TEST(BMI270Setup, WrongChipWithoutFatalErrorIsNotReset) {
-  Bmi270Bus bus;
-  bus.regs[BMI270_REG_CHIP_ID] = 0x20;
-  BMI270Component imu;
-  imu.set_i2c_bus(&bus);
-  imu.set_i2c_address(0x68);
-  imu.setup();
+TEST(BMI270Setup, MismatchWithoutTheFatalErrorSignatureIsNotReset) {
+  // {CHIP_ID, ERR_REG}: fault ID without fatal_err, and another chip (BMI160) with fatal_err
+  for (auto [chip_id, err] : {std::pair<uint8_t, uint8_t>{0x20, 0x00}, {0xD1, BMI270_ERR_REG_FATAL_ERR}}) {
+    Bmi270Bus bus;
+    bus.regs[BMI270_REG_CHIP_ID] = chip_id;
+    bus.regs[BMI270_REG_ERR_REG] = err;
+    BMI270Component imu;
+    imu.set_i2c_bus(&bus);
+    imu.set_i2c_address(0x68);
+    imu.setup();
 
-  EXPECT_TRUE(imu.is_failed());
-  EXPECT_EQ(bus.soft_resets, 0u);
+    EXPECT_TRUE(imu.is_failed()) << int(chip_id);
+    EXPECT_EQ(bus.soft_resets, 0u) << int(chip_id);
+  }
 }
 
 TEST(BMI270Update, SkipsUpdatesUntilTheFirstSampleIsReady) {

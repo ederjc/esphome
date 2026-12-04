@@ -35,6 +35,8 @@ static constexpr uint8_t BMI270_REG_GYR_CONF = 0x42;
 static constexpr uint8_t BMI270_REG_GYR_RANGE = 0x43;
 
 static constexpr uint8_t BMI270_CHIP_ID_VALUE = 0x24;
+// CHIP_ID while ERR_REG.fatal_err is latched, as observed on a CY8CKIT-062S2-AI
+static constexpr uint8_t BMI270_CHIP_ID_FATAL_ERR = 0x20;
 
 //  Auxiliary (secondary I2C master) interface registers.
 //  Used to optionally drive a BMM150 magnetometer wired to the BMI270's AUX pins
