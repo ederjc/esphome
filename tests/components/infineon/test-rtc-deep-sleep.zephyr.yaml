@@ -1,0 +1,60 @@
+# Hardware test image for ifx/RTC_DEEP_SLEEP.md: needs only the console UART.
+infineon:
+  variant: CY8C624A
+  board: cy8ckit_062s2_ai
+  framework:
+    source:
+      type: git
+      url: https://github.com/ederjc/zephyr.git
+      ref: feat/psoc6-rtc-poweroff
+
+logger:
+  early_message: true
+
+globals:
+  - id: boots
+    type: uint32_t
+    restore_value: true
+    initial_value: '0'
+
+preferences:
+  flash_write_interval: 1s
+
+esphome:
+  name: psoc6-rtc-deep-sleep
+  on_boot:
+    priority: -100
+    then:
+      - lambda: |-
+          ESP_LOGI("psoc6", "RTC deep sleep boot %u", static_cast<unsigned>(++id(boots)));
+          if (!id(rtc_time).now().is_valid()) {
+            // 2026-01-01 00:00:00 UTC, so that the RTC has a known start
+            struct timespec ts {};
+            ts.tv_sec = 1767225600;
+            clock_settime(CLOCK_REALTIME, &ts);
+            id(rtc_time).write_time();
+          }
+
+time:
+  - platform: zephyr_rtc
+    id: rtc_time
+    update_interval: 1s
+
+deep_sleep:
+  id: sleeper
+  run_duration: 20s
+  sleep_duration: 10s
+
+switch:
+  - platform: gpio
+    id: user_led
+    pin: P5.3
+    internal: true
+
+interval:
+  - interval: 2s
+    then:
+      - switch.toggle: user_led
+      - lambda: |-
+          const auto now = id(rtc_time).utcnow();
+          ESP_LOGI("psoc6", "RTC epoch %u valid %d", static_cast<unsigned>(now.timestamp), now.is_valid());
