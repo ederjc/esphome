@@ -27,7 +27,6 @@ from esphome.const import (
     CONF_ADVANCED,
     CONF_BOARD,
     CONF_FRAMEWORK,
-    CONF_OTA,
     CONF_SOURCE,
     CONF_WIFI,
     ThreadModel,
@@ -304,9 +303,10 @@ def _mcuboot_to_code() -> None:
     zephyr_add_prj_conf("MCUBOOT_VERIFY_LOGICAL_SECTORS", True, image="mcuboot")
     zephyr_add_prj_conf("BOOT_MAX_IMG_SECTORS_AUTO", False, image="mcuboot")
     zephyr_add_prj_conf("BOOT_MAX_IMG_SECTORS", _MCUBOOT_MAX_SECTORS, image="mcuboot")
-    if CORE.config.get(CONF_OTA):
-        # Stage uploads one logical sector into slot 1, where MCUboot expects them.
-        zephyr_add_prj_conf("IMG_CUSTOM_SECTOR_SIZE", _MCUBOOT_LOGICAL_SECTOR)
+    # The image manager is always built in to confirm the image (see zephyr's
+    # _mcuboot_confirmation_to_code()); uploads must start one logical sector into
+    # slot 1, where MCUboot expects them.
+    zephyr_add_prj_conf("IMG_CUSTOM_SECTOR_SIZE", _MCUBOOT_LOGICAL_SECTOR)
     # imgtool otherwise checks the image against a 128-sector trailer. It still
     # counts three status writes per sector where offset swap needs two, so it,
     # not MCUboot, limits the signed image (see check_mcuboot_swap_limit()).

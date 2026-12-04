@@ -107,6 +107,7 @@ def test_mcuboot_and_uploader_share_the_logical_geometry(tmp_path: Path) -> None
     assert app["CONFIG_MCUBOOT_EXTRA_IMGTOOL_ARGS"][0] == "--max-sectors 58"
 
 
-def test_mcuboot_without_ota_has_no_uploader_geometry(tmp_path: Path) -> None:
+def test_mcuboot_without_ota_keeps_the_uploader_geometry(tmp_path: Path) -> None:
+    """The image manager that confirms the image is built in without ota: too."""
     data = _to_code(tmp_path, BOOTLOADER_MCUBOOT, ota=False)
-    assert "CONFIG_IMG_CUSTOM_SECTOR_SIZE" not in data[KEY_PRJ_CONF][""]
+    assert data[KEY_PRJ_CONF][""]["CONFIG_IMG_CUSTOM_SECTOR_SIZE"][0] == 0x4000

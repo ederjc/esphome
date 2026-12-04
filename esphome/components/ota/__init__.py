@@ -216,14 +216,12 @@ async def to_code(config: ConfigType) -> None:
         zephyr_add_prj_conf("BOOTLOADER_MCUBOOT", True)
         zephyr_add_sysbuild_conf("BOOTLOADER_MCUBOOT", True)
         cg.add_define("USE_OTA_MCUBOOT")
-        # safe_mode confirms the new image after a verified-good boot; without it,
-        # zephyr/hal.cpp confirms it at boot and a bad image is not rolled back
+        # zephyr/__init__.py confirms the image of any MCUboot build: safe_mode after
+        # a verified-good boot, otherwise zephyr/hal.cpp at boot, which never reverts
         if CORE.config.get(CONF_SAFE_MODE, {}).get(CONF_DISABLED, True):
             _LOGGER.warning(
                 "OTA rollback requires safe_mode, disabling rollback support"
             )
-        else:
-            cg.add_define("USE_OTA_ROLLBACK")
 
 
 async def ota_to_code(var: MockObj, config: ConfigType) -> None:

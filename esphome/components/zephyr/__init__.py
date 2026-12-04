@@ -18,6 +18,7 @@ import esphome.config_validation as cv
 from esphome.const import (
     CONF_ADVANCED,
     CONF_BOARD,
+    CONF_DISABLED,
     CONF_FRAMEWORK,
     CONF_LOG_LEVEL,
     CONF_NAME,
@@ -27,6 +28,7 @@ from esphome.const import (
     CONF_PLATFORM,
     CONF_REF,
     CONF_REFRESH,
+    CONF_SAFE_MODE,
     CONF_SOURCE,
     CONF_TOOLCHAIN,
     CONF_TYPE,
@@ -1050,6 +1052,7 @@ def _base_to_code(config: ConfigType) -> None:
         # of looking like a silent reboot.
         zephyr_add_prj_conf("EXCEPTION_DEBUG", True)
 
+    CORE.add_job(_mcuboot_confirmation_to_code)
     CORE.add_job(_kconfig_options_to_code, config)
     CORE.add_job(_modules_to_code, config)
     CORE.add_job(_overlays_to_code, config)
@@ -1127,6 +1130,30 @@ def _apply_module_overrides(module_confs: list[ConfigType]) -> None:
                     refresh=source[CONF_REFRESH].total_seconds,
                 ),
             )
+
+
+@coroutine_with_priority(CoroPriority.FINAL)
+async def _mcuboot_confirmation_to_code() -> None:
+    """Confirm the running image in every build MCUboot can revert.
+
+    MCUboot test-boots a swapped-in image and reverts it at the next reset
+    unless the image confirms itself. ota: is not the only way MCUboot gets
+    into a build (a variant can always build it), so this follows sysbuild:
+    safe_mode confirms after a good boot, otherwise zephyr/hal.cpp confirms
+    at boot. Runs before kconfig_options:, so those still win.
+    """
+    sysbuild = zephyr_data()[KEY_SYSBUILD_CONF]
+    if (
+        not sysbuild.get("SB_CONFIG_BOOTLOADER_MCUBOOT", (False,))[0]
+        or sysbuild.get("SB_CONFIG_MCUBOOT_MODE_SINGLE_APP", (False,))[0]
+    ):
+        return
+    # boot_is_img_confirmed() and boot_write_img_confirmed() are in the image manager
+    for option in ("FLASH", "FLASH_MAP", "STREAM_FLASH", "IMG_MANAGER"):
+        zephyr_add_prj_conf(option, True)
+    cg.add_define("USE_ZEPHYR_MCUBOOT")
+    if not CORE.config.get(CONF_SAFE_MODE, {}).get(CONF_DISABLED, True):
+        cg.add_define("USE_OTA_ROLLBACK")
 
 
 @coroutine_with_priority(CoroPriority.FINAL)
