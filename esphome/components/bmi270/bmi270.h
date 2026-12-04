@@ -13,6 +13,7 @@
 namespace esphome::bmi270 {
 
 static constexpr uint8_t BMI270_REG_CHIP_ID = 0x00;
+static constexpr uint8_t BMI270_REG_ERR_REG = 0x02;
 static constexpr uint8_t BMI270_REG_STATUS = 0x03;
 static constexpr uint8_t BMI270_REG_DATA_8 = 0x0C;   // ACC_X LSB
 static constexpr uint8_t BMI270_REG_DATA_14 = 0x12;  // GYR_X LSB
@@ -34,6 +35,8 @@ static constexpr uint8_t BMI270_REG_GYR_CONF = 0x42;
 static constexpr uint8_t BMI270_REG_GYR_RANGE = 0x43;
 
 static constexpr uint8_t BMI270_CHIP_ID_VALUE = 0x24;
+// CHIP_ID while ERR_REG.fatal_err is latched, as observed on a CY8CKIT-062S2-AI
+static constexpr uint8_t BMI270_CHIP_ID_FATAL_ERR = 0x20;
 
 //  Auxiliary (secondary I2C master) interface registers.
 //  Used to optionally drive a BMM150 magnetometer wired to the BMI270's AUX pins
@@ -49,6 +52,7 @@ static constexpr uint8_t BMI270_REG_CMD = 0x7E;
 
 // Register values and bitfields
 static constexpr uint8_t BMI270_CMD_SOFT_RESET = 0xB6;
+static constexpr uint8_t BMI270_ERR_REG_FATAL_ERR = 0x01;
 static constexpr uint8_t BMI270_PWR_CONF_ADV_POWER_SAVE_OFF = 0x00;
 static constexpr uint8_t BMI270_PWR_CONF_FIFO_SELF_WAKEUP = 0x02;
 static constexpr uint8_t BMI270_INIT_CTRL_LOAD_START = 0x00;
@@ -61,6 +65,7 @@ static constexpr uint8_t BMI270_ACC_CONF_PERF_MODE = 0x80;
 static constexpr uint8_t BMI270_GYR_CONF_NOISE_PERF = 0x40;
 static constexpr uint8_t BMI270_GYR_CONF_FILTER_PERF = 0x80;
 static constexpr uint8_t BMI270_STATUS_AUX_BUSY = 0x04;
+static constexpr uint8_t BMI270_STATUS_DRDY_IMU = 0xC0;  // drdy_acc | drdy_gyr
 static constexpr uint8_t BMI270_IF_CONF_AUX_IF_EN = 0x20;
 static constexpr uint8_t BMI270_PWR_CTRL_AUX_EN = 0x01;
 static constexpr uint8_t BMI270_PWR_CTRL_ACC_EN = 0x02;
@@ -126,6 +131,7 @@ enum BMI270AuxDevice : uint8_t {
 class BMI270Component final : public motion::MotionComponent, public i2c::I2CDevice {
  public:
   void setup() override;
+  void update() override;
   void dump_config() override;
 
   void set_accel_range(BMI270AccelRange r) { this->accel_range_ = r; }
@@ -141,6 +147,7 @@ class BMI270Component final : public motion::MotionComponent, public i2c::I2CDev
 
  protected:
   bool update_data(motion::MotionData &data) override;
+  void clear_fatal_error_();
   bool load_config_file_();
 #ifdef USE_BMI270_BMM150
   // Returns the step that failed, or nullptr once the BMM150 is running
@@ -157,6 +164,7 @@ class BMI270Component final : public motion::MotionComponent, public i2c::I2CDev
   BMI270GyroRange gyro_range_{BMI270_GYRO_RANGE_2000};
   BMI270GyroODR gyro_odr_{BMI270_GYRO_ODR_200};
   LazyCallbackManager<void(float)> temperature_callback_{};
+  bool first_sample_ready_{false};
 #ifdef USE_BMI270_BMM150
   LazyCallbackManager<void(const bmm150::BMM150Data &)> magnetometer_callback_{};
   bmm150::BMM150Trim mag_trim_{};
