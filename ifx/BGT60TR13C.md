@@ -30,7 +30,7 @@ infineon_bgt60tr13c:
   chirp_slope_hz_s: 8.0078125e12    # actual positive ramp slope
   min_range_m: 1.0
   max_range_m: 10.0
-  motion_threshold: 5.0             # range-bin complex delta, ADC LSB
+  motion_threshold: 20.0            # range-bin complex delta, ADC LSB; tune per site
   presence_timeout: 5s
   fifo_threshold: 2048               # samples; default = one frame
   acquisition_mode: triggered        # or continuous
@@ -83,6 +83,12 @@ not CFAR, multi-target tracking or calibrated metrology. The binary sensor is a
 motion-latched occupancy proxy and must not be interpreted as verified human
 presence. Synthetic tests cover FFT bin selection and static-clutter rejection;
 physical range, false-positive and timeout behavior remain hardware gates.
+
+On the reference kit with the public 1-RX test profile above, an 11-minute
+quiet-room run measured `range_motion` of 8.8–15.4 LSB (median 10.4, p95 12.2,
+665 frames). A threshold of 5.0 therefore latches presence continuously; 20.0
+produced no false detection. Start at 20 or more and tune using the
+`range_motion` sensor in the empty installed scene.
 
 Sequence, mirroring the Apache driver's `xensiv_bgt60trxx_config()`/
 `start_frame()`: hardware reset, CHIP_ID check, MAIN software reset, writes in
@@ -357,3 +363,19 @@ Acquisition from a user-supplied profile then passed on the same kit:
 10 frames signalled by the IRQ edge at 1 Hz in `triggered` mode, with 0
 discards. LFSR comparison, fault injection, presence and distance are not
 verified.
+
+Linux HIL bench (octoprobe, A1 kit, Infineon public 1-RX settings kept private):
+
+- Quiet scene at `motion_threshold: 20.0`: 665 frames at 1.00 Hz over 662 s,
+  0 discards, 0 errors, noise statistics above, `presence` stayed off.
+  The run was cut short by the reset below.
+- **Open issue:** with radar acquisition active the PSoC resets after
+  342–642 s (all three 30-minute runs). `Reset reason` is `None` and the raw
+  `SRSS_RES_CAUSE`/`RES_CAUSE2` are both `0`, i.e. a POR/BOD/XRES-class reset,
+  not a watchdog or fault. KitProg3 did not re-enumerate. The same kit and
+  bench with the core image ran 30 minutes without a reset, so the cause is
+  tied to radar activity (suspected supply transient). Acquisition resumes
+  after the reset. Tracked in
+  [#38](https://github.com/ederjc/esphome/issues/38).
+- Physical target range and presence timeout remain unverified
+  ([#13](https://github.com/ederjc/esphome/issues/13)).
