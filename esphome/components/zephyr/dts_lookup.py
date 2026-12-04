@@ -215,6 +215,23 @@ def get_enabled_pinmux_users(board: str) -> list[tuple[tuple[str, ...], int]]:
     return users
 
 
+def get_enabled_clock_consumers(board: str) -> set[str]:
+    """Return the labels of every node that an enabled node's `clocks` property
+    references, i.e. the clock sources the board already assigns."""
+    edt = _get_edt(board)
+    labels: set[str] = set()
+    for node in _iter_nodes(edt):
+        if node.status != "okay" or (prop := node.props.get("clocks")) is None:
+            continue
+        entries = prop.val if isinstance(prop.val, list) else [prop.val]
+        for entry in entries:
+            # phandle-array entries carry the node as .controller, phandles are nodes
+            source = getattr(entry, "controller", entry)
+            if source is not None:
+                labels.update(source.labels)
+    return labels
+
+
 def get_watchdog_node_label(board: str) -> tuple[str | None, bool]:
     """``(label, already_working)`` for the board's watchdog: the node its watchdog0
     alias names, even if disabled, or else a node whose binding is in Zephyr's

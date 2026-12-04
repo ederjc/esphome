@@ -92,6 +92,9 @@ VARIANT = ZephyrVariant(
     pwm_node_labels=_PWM_NODE_LABELS,
     pwm_pin_routes=_PWM_PIN_ROUTES,
     pwm_counter_bits=(32,) * _TCPWM0_COUNTERS + (16,) * _TCPWM1_COUNTERS,
+    # The highest-numbered dividers, away from the ones the legacy HAL drivers
+    # allocate from 0 upwards at run time.
+    pwm_clock_dividers=tuple(f"peri0_group0_16bit_{n}" for n in range(15, 7, -1)),
     watchdog_max_timeout_ms=6000,
     transports=frozenset({"wifi"}),
     transport_drivers={"wifi": ("WIFI_AIROC", "airoc_wifi")},

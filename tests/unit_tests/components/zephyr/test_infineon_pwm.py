@@ -10,11 +10,11 @@ from esphome.components.zephyr import dts_lookup, zephyr_data
 from esphome.components.zephyr.const import KEY_OVERLAY, KEY_ZEPHYR
 from esphome.components.zephyr.variants import PWMPinRoute
 from esphome.components.zephyr_pwm.output import (
-    PWMBlock,
-    _allocate_blocks_routed,
     _get_data,
     _overlay_pwm_psoc6,
+    _psoc6_allocate,
     _psoc6_claim_pin,
+    _psoc6_free_dividers,
 )
 import esphome.config_validation as cv
 from esphome.const import CONF_FREQUENCY, CONF_NUMBER, CONF_PIN
@@ -28,19 +28,25 @@ P9_7 = 9 * 8 + 7
 P10_1 = 10 * 8 + 1
 P10_4 = 10 * 8 + 4
 P10_5 = 10 * 8 + 5
+P6_0 = 6 * 8 + 0
+P2_5 = 2 * 8 + 5
+DIVIDERS = list(VARIANT.pwm_clock_dividers)
 
 
 def _pins(*pins: int, frequency: float = 1000.0) -> list[dict]:
     return [{CONF_PIN: {CONF_NUMBER: pin}, CONF_FREQUENCY: frequency} for pin in pins]
 
 
-def _allocate(*pins: int, frequency: float = 1000.0):
-    blocks, routes = _allocate_blocks_routed(
-        _pins(*pins, frequency=frequency), VARIANT.pwm_pin_routes
-    )
+def _allocate_conf(conf: list[dict], dividers: list[str] = DIVIDERS):
+    blocks, routes, clocks = _psoc6_allocate(conf, dividers)
     _get_data().pwm_blocks = blocks
     _get_data().pin_routes = routes
+    _get_data().block_clocks = clocks
     return blocks, routes
+
+
+def _allocate(*pins: int, frequency: float = 1000.0):
+    return _allocate_conf(_pins(*pins, frequency=frequency))
 
 
 @pytest.fixture(autouse=True)
@@ -72,14 +78,14 @@ def test_pins_sharing_a_counter_use_the_other_tcpwm() -> None:
     assert routes[P10_4].function == "HSIOM_SEL_ACT_1"
 
 
-def test_earlier_pin_moves_to_free_a_counter() -> None:
+def test_pin_moves_to_its_other_counter_to_free_one() -> None:
     """P9.6 and P9.7 only reach TCPWM0 counter 0 and TCPWM1 counter 1, so P10.4
-    gives up TCPWM0 counter 0 for its other counter, TCPWM1 counter 0."""
+    takes its other counter, TCPWM1 counter 0."""
     blocks, _ = _allocate(P10_4, P9_6, P9_7)
     assert {block.id: block.pins for block in blocks} == {
-        0: [P9_7],
+        0: [P9_6],
         8: [P10_4],
-        9: [P9_6],
+        9: [P9_7],
     }
 
 
@@ -111,15 +117,56 @@ def test_16_bit_counters_get_a_divided_clock() -> None:
     overlay = _overlay_pwm_psoc6(blocks, LABELS)
     assert "pinmux = <DT_CAT1_PINMUX(10, 4, HSIOM_SEL_ACT_1)>;" in overlay
     assert "&tcpwm1_0 {" in overlay
-    assert "clocks = <&peri0_group0_16bit_14>;" in overlay
-    assert "clock-div = <2>;" in overlay
+    assert (
+        '&peri0_group0_16bit_15 {\n            status = "okay";\n            clock-div = <1>;'
+        in overlay
+    )
+    assert (
+        '&peri0_group0_16bit_14 {\n            status = "okay";\n            clock-div = <2>;'
+        in overlay
+    )
 
 
-def test_16_bit_counters_reject_frequencies_without_a_common_clock() -> None:
-    blocks, _ = _allocate(P9_6, P10_4, frequency=4.0)
-    blocks.append(PWMBlock(id=9, period_ns=100, pins=[P9_7]))
-    with pytest.raises(cv.Invalid, match="too far apart"):
-        _overlay_pwm_psoc6(blocks, LABELS)
+@pytest.mark.parametrize(
+    "order", [(P9_6, P10_4, P6_0), (P6_0, P10_4, P9_6), (P10_4, P6_0, P9_6)]
+)
+def test_allocation_does_not_depend_on_the_configuration_order(
+    order: tuple[int, ...],
+) -> None:
+    """P9.6 at 1 kHz, P10.4 at 4 Hz and P6.0 at 1 MHz all reach TCPWM0 counter 0.
+    Pins are placed in pin order, so P6.0 keeps the 32-bit counter, and P9.6 and
+    P10.4 use 16-bit counters with their own clock ratios (2 and 382)."""
+    frequency = {P9_6: 1000.0, P10_4: 4.0, P6_0: 1e6}
+    _allocate_conf(
+        [
+            {CONF_PIN: {CONF_NUMBER: pin}, CONF_FREQUENCY: frequency[pin]}
+            for pin in order
+        ]
+    )
+    assert _get_data().block_clocks == {
+        0: ("peri0_group0_16bit_15", 1),
+        9: ("peri0_group0_16bit_14", 2),
+        8: ("peri0_group0_16bit_13", 382),
+    }
+
+
+def test_routes_change_to_fit_the_free_dividers() -> None:
+    """With one free divider, P9.6 leaves the 32-bit counter (ratio 1) so that
+    both pins share ratio 2 on 16-bit counters."""
+    blocks, _ = _allocate_conf(_pins(P9_6, P10_4), ["peri0_group0_16bit_9"])
+    assert {block.id: block.pins for block in blocks} == {8: [P10_4], 9: [P9_6]}
+    assert set(_get_data().block_clocks.values()) == {("peri0_group0_16bit_9", 2)}
+
+
+def test_too_many_distinct_ratios_for_the_free_dividers_is_rejected() -> None:
+    with pytest.raises(cv.Invalid, match="more than the 1 free PWM counter clocks"):
+        _allocate_conf(
+            [
+                {CONF_PIN: {CONF_NUMBER: P9_6}, CONF_FREQUENCY: 1000.0},
+                {CONF_PIN: {CONF_NUMBER: P10_4}, CONF_FREQUENCY: 4.0},
+            ],
+            ["peri0_group0_16bit_9"],
+        )
 
 
 @pytest.fixture
@@ -140,6 +187,8 @@ def kit(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
             node(["counter0_6"], status="disabled"),
         ]
     )
+    for entry in edt.scc_order:
+        entry.props = {}
     monkeypatch.setattr(dts_lookup, "_get_edt", lambda board: edt)
     return edt
 
@@ -162,3 +211,39 @@ def test_counter_enabled_by_the_board_is_rejected(kit: SimpleNamespace) -> None:
     _allocate(P10_1)
     with pytest.raises(EsphomeError, match="'counter0_6'"):
         _psoc6_claim_pin("pwm0_6", P10_1)
+
+
+def test_free_dividers_skip_the_ones_the_board_uses(kit: SimpleNamespace) -> None:
+    def labeled(label: str, status: str = "disabled", props: dict | None = None):
+        return SimpleNamespace(
+            labels=[label], status=status, pinctrls=[], props=props or {}
+        )
+
+    divider_14 = labeled("peri0_group0_16bit_14")
+    kit.scc_order += [
+        labeled("peri0_group0_16bit_15", status="okay"),
+        divider_14,
+        labeled(
+            "scb3",
+            "okay",
+            {
+                "clocks": SimpleNamespace(
+                    val=[SimpleNamespace(controller=divider_14, data={})]
+                )
+            },
+        ),
+        labeled(
+            "scb4",
+            "disabled",
+            {
+                "clocks": SimpleNamespace(
+                    val=[
+                        SimpleNamespace(
+                            controller=labeled("peri0_group0_16bit_13"), data={}
+                        )
+                    ]
+                )
+            },
+        ),
+    ]
+    assert _psoc6_free_dividers() == DIVIDERS[2:]

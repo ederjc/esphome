@@ -344,6 +344,10 @@ class ZephyrVariant:
     # Counter width in bits of each pwm_node_labels entry, for variants with
     # pwm_pin_routes; selects the counter clock and limits the lowest frequency.
     pwm_counter_bits: tuple[int, ...] = ()
+    # Node labels of the 16-bit peripheral clock dividers that zephyr_pwm may
+    # use for pwm_pin_routes counters, in preference order. Dividers that the
+    # board devicetree enables or assigns to a node are skipped.
+    pwm_clock_dividers: tuple[str, ...] = ()
     # Largest `<platform>: watchdog_timeout:` this variant's WDT hardware can actually
     # arm, in milliseconds. None = trust the generic 5-60s schema range (true for
     # every variant whose WDT clock gives it a multi-minute+ ceiling). Some

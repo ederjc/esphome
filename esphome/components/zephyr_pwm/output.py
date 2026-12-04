@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Callable, Hashable
 from dataclasses import dataclass, field
 import math
 from typing import Any
@@ -18,7 +18,10 @@ from esphome.components.zephyr import (
     zephyr_variant_family_name,
 )
 from esphome.components.zephyr.const import KEY_BOARD
-from esphome.components.zephyr.dts_lookup import dts_node_enabled
+from esphome.components.zephyr.dts_lookup import (
+    dts_node_enabled,
+    get_enabled_clock_consumers,
+)
 from esphome.components.zephyr.variants import PWMPinRoute
 import esphome.config_validation as cv
 from esphome.const import (
@@ -147,6 +150,8 @@ class ZephyrPWMData:
     pwm_blocks: list[PWMBlock] = field(default_factory=list)
     # GPIO -> the route it was given, for variants with pwm_pin_routes
     pin_routes: dict[int, PWMPinRoute] = field(default_factory=dict)
+    # Block id -> (clock divider node label, division ratio) on PSOC 6
+    block_clocks: dict[int, tuple[str, int]] = field(default_factory=dict)
 
 
 def _get_data() -> ZephyrPWMData:
@@ -231,14 +236,25 @@ def _allocate_blocks_fixed(
     return list(blocks.values())
 
 
+# Bounds the route search when the clock budget, not the counters, is the limit.
+_ROUTE_SEARCH_LIMIT = 100_000
+
+
 def _allocate_blocks_routed(
     zephyr_pwm_conf: list[ConfigType],
     routes: dict[int, tuple[PWMPinRoute, ...]],
-) -> tuple[list[PWMBlock], dict[int, PWMPinRoute]]:
+    clock_for: Callable[[PWMPinRoute, int], Hashable | None] = lambda route, _: 0,
+    max_clocks: int | None = None,
+) -> tuple[list[PWMBlock], dict[int, PWMPinRoute], dict[int, Hashable]]:
     """PSOC 6-style allocation: every block is a single-channel counter, and each
-    pin is reachable from a few fixed counters. Give each pin its own counter,
-    preferring earlier routes, and move earlier pins to another of their routes
-    when that frees a counter (bipartite matching by augmenting paths)."""
+    pin is reachable from a few fixed counters. Give each pin its own counter.
+
+    clock_for(route, period_ns) returns the counter clock that route needs for
+    the period (blocks with equal clocks share one), or None when the route's
+    counter can't produce the period. At most max_clocks distinct clocks are
+    used. Pins are assigned in pin order, each to its first route in preference
+    order that still leaves a complete assignment, so the result does not depend
+    on the order of the configuration."""
     pins: list[tuple[int, int]] = []
     for cfg in zephyr_pwm_conf:
         pin_number = cfg[CONF_PIN][CONF_NUMBER]
@@ -247,50 +263,111 @@ def _allocate_blocks_routed(
                 f"Pin {pin_number} does not have PWM hardware wired up on this variant"
             )
         pins.append((pin_number, int(1e9 / cfg[CONF_FREQUENCY])))
+    pins.sort()
 
-    owner: dict[int, int] = {}
+    candidates: list[list[tuple[PWMPinRoute, Hashable]]] = []
+    for pin_number, period_ns in pins:
+        usable = [
+            (route, clock)
+            for route in routes[pin_number]
+            if (clock := clock_for(route, period_ns)) is not None
+        ]
+        if not usable:
+            raise cv.Invalid(
+                f"No PWM counter that reaches pin {pin_number} can produce "
+                f"{1e9 / period_ns:g} Hz"
+            )
+        candidates.append(usable)
 
-    def assign(index: int, seen: set[int]) -> bool:
-        pin_routes = routes[pins[index][0]]
-        if free := next((r for r in pin_routes if r.block not in owner), None):
-            owner[free.block] = index
+    def matchable(first: int, taken: set[int]) -> int | None:
+        """Bipartite matching of pins[first:] to free blocks by augmenting
+        paths; return the index of a pin that can't get a counter, if any."""
+        owner: dict[int, int] = {}
+
+        def assign(index: int, seen: set[int]) -> bool:
+            for route, _clock in candidates[index]:
+                if route.block in taken or route.block in seen:
+                    continue
+                seen.add(route.block)
+                if route.block not in owner or assign(owner[route.block], seen):
+                    owner[route.block] = index
+                    return True
+            return False
+
+        return next((i for i in range(first, len(pins)) if not assign(i, set())), None)
+
+    if (index := matchable(0, set())) is not None:
+        raise cv.Invalid(
+            f"No free PWM counter reaches pin {pins[index][0]}; the counters wired "
+            "to it already drive other zephyr_pwm pins"
+        )
+
+    chosen: list[tuple[PWMPinRoute, Hashable]] = []
+    taken: set[int] = set()
+    clock_users: dict[Hashable, int] = {}
+    steps = 0
+
+    def search(index: int) -> bool:
+        nonlocal steps
+        if index == len(pins):
             return True
-        for route in pin_routes:
-            if route.block in seen:
+        for route, clock in candidates[index]:
+            steps += 1
+            if steps > _ROUTE_SEARCH_LIMIT:
+                return False
+            new_clock = clock not in clock_users
+            if route.block in taken or (
+                new_clock and max_clocks is not None and len(clock_users) >= max_clocks
+            ):
                 continue
-            seen.add(route.block)
-            if assign(owner[route.block], seen):
-                owner[route.block] = index
+            taken.add(route.block)
+            clock_users[clock] = clock_users.get(clock, 0) + 1
+            chosen.append((route, clock))
+            if matchable(index + 1, taken) is None and search(index + 1):
                 return True
+            chosen.pop()
+            taken.discard(route.block)
+            clock_users[clock] -= 1
+            if not clock_users[clock]:
+                del clock_users[clock]
         return False
 
-    for index, (pin_number, _period_ns) in enumerate(pins):
-        if not assign(index, set()):
+    if not search(0):
+        if steps > _ROUTE_SEARCH_LIMIT:
             raise cv.Invalid(
-                f"No free PWM counter reaches pin {pin_number}; the counters wired "
-                "to it already drive other zephyr_pwm pins"
+                "Could not assign PWM counters and clocks to the zephyr_pwm pins; "
+                "use fewer pins or distinct frequencies"
             )
+        raise cv.Invalid(
+            f"The zephyr_pwm pins need more than the {max_clocks} free PWM counter "
+            "clocks; use fewer distinct frequencies"
+        )
 
     pwm_blocks: list[PWMBlock] = []
     pin_routes: dict[int, PWMPinRoute] = {}
-    for block_id, index in sorted(owner.items()):
-        pin_number, period_ns = pins[index]
-        pwm_blocks.append(PWMBlock(id=block_id, period_ns=period_ns, pins=[pin_number]))
-        pin_routes[pin_number] = next(
-            route for route in routes[pin_number] if route.block == block_id
+    block_clocks: dict[int, Hashable] = {}
+    for (pin_number, period_ns), (route, clock) in sorted(
+        zip(pins, chosen, strict=True), key=lambda item: item[1][0].block
+    ):
+        pwm_blocks.append(
+            PWMBlock(id=route.block, period_ns=period_ns, pins=[pin_number])
         )
-    return pwm_blocks, pin_routes
+        pin_routes[pin_number] = route
+        block_clocks[route.block] = clock
+    return pwm_blocks, pin_routes, block_clocks
 
 
 def _allocate_blocks() -> None:
     zephyr_pwm_conf = fv.platform_entries(domain=OUTPUT_DOMAIN, platform=DOMAIN)
 
-    if CORE.using_zephyr and zephyr_variant().pwm_pin_routes:
-        pwm_blocks, _get_data().pin_routes = _allocate_blocks_routed(
+    if CORE.using_zephyr and zephyr_variant_family_name() == "infineon_psoc6":
+        pwm_blocks, _get_data().pin_routes, _get_data().block_clocks = _psoc6_allocate(
+            zephyr_pwm_conf, _psoc6_free_dividers()
+        )
+    elif CORE.using_zephyr and zephyr_variant().pwm_pin_routes:
+        pwm_blocks, _get_data().pin_routes, _ = _allocate_blocks_routed(
             zephyr_pwm_conf, zephyr_variant().pwm_pin_routes
         )
-        if zephyr_variant_family_name() == "infineon_psoc6":
-            _psoc6_counter_clock_divs(pwm_blocks)
     elif CORE.using_zephyr and zephyr_variant_family_name() == "rpi_pico":
         pwm_blocks = _allocate_blocks_fixed(
             zephyr_pwm_conf, _rpi_pico_pwm_slice_channel
@@ -429,36 +506,47 @@ def _overlay_pwm_nordic(pwm_blocks: list[PWMBlock], labels: list[str]) -> str:
 
 # cy8ckit_062s2_ai: FLL 100 MHz, clk_hf0 and clk_peri divide by 1.
 _PSOC6_CLK_PERI_HZ = 100_000_000
-# One peripheral clock divider per counter width; the highest-numbered 16-bit
-# dividers, away from the ones the legacy HAL drivers allocate from 0 upwards.
-_PSOC6_COUNTER_CLOCKS = {32: "peri0_group0_16bit_15", 16: "peri0_group0_16bit_14"}
+# The pwm_clock_dividers are 16-bit dividers: ratios 1 to 65536.
+_PSOC6_MAX_DIV = 1 << 16
 
 
-def _psoc6_counter_clock_divs(pwm_blocks: list[PWMBlock]) -> dict[int, int]:
-    """Counter width -> clk_peri divider for the counters in pwm_blocks.
+def _psoc6_counter_clock_div(route: PWMPinRoute, period_ns: int) -> int | None:
+    """The clk_peri division ratio that fits period_ns into the route's counter
+    with the finest resolution, or None if no ratio does."""
+    bits = zephyr_variant().pwm_counter_bits[route.block]
+    cycles = _PSOC6_CLK_PERI_HZ * period_ns / 1e9
+    div = max(1, math.ceil(cycles / ((1 << bits) - 1)))
+    if div > _PSOC6_MAX_DIV or cycles / div < 2:
+        return None
+    return div
 
-    The counters of one width share a divider, so it is the smallest one that
-    fits the longest of their periods into the counter."""
-    counter_bits = zephyr_variant().pwm_counter_bits
-    longest: dict[int, int] = {}
-    shortest: dict[int, int] = {}
-    for block in pwm_blocks:
-        bits = counter_bits[block.id]
-        longest[bits] = max(longest.get(bits, 0), block.period_ns)
-        shortest[bits] = min(shortest.get(bits, block.period_ns), block.period_ns)
-    divs = {}
-    for bits, period_ns in longest.items():
-        max_cycles = (1 << bits) - 1
-        div = max(1, math.ceil(_PSOC6_CLK_PERI_HZ * period_ns / 1e9 / max_cycles))
-        if div > 1 << 16:
-            raise cv.Invalid(f"PWM frequency is too low for a {bits}-bit counter")
-        if _PSOC6_CLK_PERI_HZ * shortest[bits] / 1e9 / div < 2:
-            raise cv.Invalid(
-                f"The {bits}-bit PWM counters share one clock; their frequencies "
-                "are too far apart to fit one counter clock"
-            )
-        divs[bits] = div
-    return divs
+
+def _psoc6_allocate(
+    zephyr_pwm_conf: list[ConfigType], dividers: list[str]
+) -> tuple[list[PWMBlock], dict[int, PWMPinRoute], dict[int, tuple[str, int]]]:
+    """Routed allocation whose routes are limited to the counters that can
+    produce each frequency, with one of dividers per distinct division ratio."""
+    pwm_blocks, pin_routes, divs = _allocate_blocks_routed(
+        zephyr_pwm_conf,
+        zephyr_variant().pwm_pin_routes,
+        _psoc6_counter_clock_div,
+        len(dividers),
+    )
+    divider_for = dict(zip(sorted(set(divs.values())), dividers, strict=False))
+    block_clocks = {block: (divider_for[div], div) for block, div in divs.items()}
+    return pwm_blocks, pin_routes, block_clocks
+
+
+def _psoc6_free_dividers() -> list[str]:
+    """The variant's pwm_clock_dividers that the board devicetree neither enables
+    nor assigns to a node, so the PWM overlay can set their ratio."""
+    board = zephyr_data()[KEY_BOARD]
+    assigned = get_enabled_clock_consumers(board)
+    return [
+        label
+        for label in zephyr_variant().pwm_clock_dividers
+        if label not in assigned and not dts_node_enabled(board, label)
+    ]
 
 
 def _psoc6_claim_pin(label: str, pin: int) -> bool:
@@ -486,11 +574,10 @@ def _psoc6_claim_pin(label: str, pin: int) -> bool:
 def _overlay_pwm_psoc6(pwm_blocks: list[PWMBlock], labels: list[str]) -> str:
     """PSOC 6 overlay: per counter, its own pinctrl node on the pin's TCPWM line
     function, the parent counter node (tcpwmB_N for pwmB_N) enabled, and a
-    peripheral clock divider shared by the counters of one width."""
+    peripheral clock divider shared by the counters with the same ratio."""
     gpio_port_width = zephyr_variant().gpio_port_width
-    counter_bits = zephyr_variant().pwm_counter_bits
     pin_routes = _get_data().pin_routes
-    divs = _psoc6_counter_clock_divs(pwm_blocks)
+    block_clocks = _get_data().block_clocks
     pinctrls = []
     parts = ["#include <zephyr/dt-bindings/pinctrl/ifx_cat1-pinctrl.h>"]
     for block in pwm_blocks:
@@ -512,15 +599,15 @@ def _overlay_pwm_psoc6(pwm_blocks: list[PWMBlock], labels: list[str]) -> str:
             status = "okay";
             pinctrl-0 = <&{label}_default_custom>;
             pinctrl-names = "default";
-            clocks = <&{_PSOC6_COUNTER_CLOCKS[counter_bits[block.id]]}>;
+            clocks = <&{block_clocks[block.id][0]}>;
         }};""")
     parts.extend(
         f"""
-        &{_PSOC6_COUNTER_CLOCKS[bits]} {{
+        &{divider} {{
             status = "okay";
             clock-div = <{div}>;
         }};"""
-        for bits, div in sorted(divs.items())
+        for divider, div in sorted(set(block_clocks.values()))
     )
     parts.append(f"""
         &pinctrl {{
