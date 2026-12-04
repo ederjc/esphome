@@ -1,10 +1,12 @@
 """Tests for the MCUboot swap-size check after a Zephyr RTOS build."""
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 import os
 from pathlib import Path
 import pickle
 import sys
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -166,12 +168,29 @@ class _Node:
     parent: "_Node | None" = None
     compats: list[str] = field(default_factory=list)
     children: dict[str, "_Node"] = field(default_factory=dict)
+    status: str = "okay"
 
 
 @dataclass
 class _Edt:
     label2node: dict[str, _Node]
     chosen_nodes: dict[str, _Node] = field(default_factory=dict)
+
+    @property
+    def nodes(self) -> list[_Node]:
+        """Every node in the trees of the labeled and chosen nodes."""
+        found: dict[int, _Node] = {}
+        pending = [*self.label2node.values(), *self.chosen_nodes.values()]
+        for node in list(pending):
+            while node.parent is not None:
+                node = node.parent
+            pending.append(node)
+        while pending:
+            node = pending.pop()
+            if id(node) not in found:
+                found[id(node)] = node
+                pending.extend(node.children.values())
+        return list(found.values())
 
 
 def _partition(edt: _Edt, label: str, reg: _Reg) -> _Node:
@@ -188,8 +207,14 @@ def _partition(edt: _Edt, label: str, reg: _Reg) -> _Node:
 
 
 def _edt(flash_props: dict[str, int], scratch: bool = False) -> _Edt:
-    flash = _Node("/soc/flash@0", props={k: _Prop(v) for k, v in flash_props.items()})
-    partitions = _Node("/soc/flash@0/partitions", parent=flash)
+    flash = _Node(
+        "/soc/flash@0",
+        props={k: _Prop(v) for k, v in flash_props.items()},
+        compats=["soc-nv-flash"],
+    )
+    partitions = _Node(
+        "/soc/flash@0/partitions", parent=flash, compats=["fixed-partitions"]
+    )
     labels = {
         f"slot{index}_partition": _Node(
             f"/soc/flash@0/partitions/slot{index}", [_Reg(0xD0000)], parent=partitions
@@ -201,6 +226,7 @@ def _edt(flash_props: dict[str, int], scratch: bool = False) -> _Edt:
             "/soc/flash@0/partitions/scratch", [_Reg(0x2000)], parent=partitions
         )
     partitions.children = dict(labels)
+    flash.children = {"partitions": partitions}
     return _Edt(labels)
 
 
@@ -289,6 +315,8 @@ def _psoc6_logical_edt() -> _Edt:
     slot1 = edt.label2node["slot1_partition"]
     assert slot0.parent is not None and slot0.parent.parent is not None
     slot0.parent.parent.regs = [_Reg(0x200000, 0x10000000)]
+    # As the PSoC 6 devicetree: mapped partitions in a plain partitions node
+    slot0.parent.compats = []
     slot0.regs = [_Reg(0xE4000, 0x10020000)]
     slot1.regs = [_Reg(0xE8000, 0x10104000)]
     slot0.compats = slot1.compats = ["zephyr,mapped-partition"]
@@ -468,6 +496,102 @@ def test_logical_offset_rejects_a_settings_partition_in_a_slot(tmp_path: Path) -
     uploader_edt.chosen_nodes["zephyr,settings-partition"] = settings
     _uploader_config(tmp_path, _LOGICAL_APP, uploader_edt)
     with patch(_LOAD_EDTLIB), pytest.raises(EsphomeError, match="settings.*overlap"):
+        check_mcuboot_swap_limit(tmp_path, image)
+
+
+def _flash_child(edt: _Edt, parent: _Node, name: str, **node: Any) -> _Node:
+    child = _Node(f"{parent.path}/{name}", parent=parent, **node)
+    parent.children[name] = child
+    return child
+
+
+def _settings_under_flash(edt: _Edt) -> None:
+    """A chosen settings partition directly below the flash, in slot 1's trailer."""
+    flash = edt.label2node["slot0_partition"].parent.parent
+    edt.chosen_nodes["zephyr,settings-partition"] = _flash_child(
+        edt,
+        flash,
+        "settings",
+        regs=[_Reg(0x4000, 0x101E8000)],
+        compats=["zephyr,mapped-partition"],
+    )
+
+
+def _fixed_partition_in_a_second_table(edt: _Edt) -> None:
+    flash = edt.label2node["slot0_partition"].parent.parent
+    table = _flash_child(edt, flash, "extra", compats=["fixed-partitions"])
+    _flash_child(edt, table, "log", regs=[_Reg(0x4000, 0x1E8000)])
+
+
+@pytest.mark.parametrize(
+    ("place", "message"),
+    [
+        (_settings_under_flash, "slot1.*settings.*overlap"),
+        (_fixed_partition_in_a_second_table, "slot1.*extra/log.*overlap"),
+    ],
+)
+@pytest.mark.parametrize("tree", ["mcuboot", "zephyr"])
+def test_logical_offset_finds_partitions_anywhere_on_the_flash(
+    tmp_path: Path, place: Callable[[_Edt], None], message: str, tree: str
+) -> None:
+    image = _mcuboot_build(tmp_path, _LOGICAL_BOOT, 4096)
+    overlapping = _psoc6_logical_edt()
+    place(overlapping)
+    _mcuboot_dir(tmp_path, overlapping if tree == "mcuboot" else _psoc6_logical_edt())
+    _uploader_config(tmp_path, _LOGICAL_APP, overlapping if tree == "zephyr" else None)
+    with patch(_LOAD_EDTLIB), pytest.raises(EsphomeError, match=message):
+        check_mcuboot_swap_limit(tmp_path, image)
+
+
+def test_logical_offset_ignores_partitions_flash_map_leaves_out(tmp_path: Path) -> None:
+    """Disabled mapped partitions and other flash devices are not in the flash map."""
+    image = _mcuboot_build(tmp_path, _LOGICAL_BOOT, 4096)
+    edt = _psoc6_logical_edt()
+    flash = edt.label2node["slot0_partition"].parent.parent
+    _flash_child(
+        edt,
+        flash,
+        "spare",
+        regs=[_Reg(0x4000, 0x101E8000)],
+        compats=["zephyr,mapped-partition"],
+        status="disabled",
+    )
+    qspi = _Node("/soc/qspi")
+    qspi_flash = _flash_child(
+        edt,
+        qspi,
+        "flash",
+        regs=[_Reg(0x800000, 0x18000000)],
+        compats=["soc-nv-flash"],
+    )
+    _flash_child(
+        edt,
+        qspi_flash,
+        "data",
+        regs=[_Reg(0x4000, 0x18104000)],
+        compats=["zephyr,mapped-partition"],
+    )
+    edt.label2node["qspi"] = qspi
+    _mcuboot_dir(tmp_path, edt)
+    _uploader_config(tmp_path, _LOGICAL_APP, edt)
+    with patch(_LOAD_EDTLIB):
+        check_mcuboot_swap_limit(tmp_path, image)
+
+
+def test_logical_offset_needs_a_settings_partition_in_the_flash_map(
+    tmp_path: Path,
+) -> None:
+    image = _mcuboot_build(tmp_path, _LOGICAL_BOOT, 4096)
+    edt = _psoc6_logical_edt()
+    edt.chosen_nodes["zephyr,settings-partition"] = _Node(
+        "/soc/sram/settings", regs=[_Reg(0x4000, 0x08000000)]
+    )
+    _mcuboot_dir(tmp_path, _psoc6_logical_edt())
+    _uploader_config(tmp_path, _LOGICAL_APP, edt)
+    with (
+        patch(_LOAD_EDTLIB),
+        pytest.raises(EsphomeError, match="not a flash partition"),
+    ):
         check_mcuboot_swap_limit(tmp_path, image)
 
 

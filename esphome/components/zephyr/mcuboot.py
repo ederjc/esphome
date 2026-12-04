@@ -10,10 +10,12 @@ it has no zephyr dependency, and platform: esphome needs it at module-load
 time on every platform, not just Zephyr.
 """
 
+from collections.abc import Callable
 from itertools import pairwise
 import logging
 from pathlib import Path
 import shlex
+from typing import Any
 
 from esphome.components.ota import CONF_SWAP_METHOD, reject_swap_method_off_zephyr
 import esphome.config_validation as cv
@@ -258,7 +260,7 @@ def _read_slot_layout(
     if slot0 is None or slot1 is None:
         invalid("no slot0/slot1 partition")
         return None
-    flash = slot0.parent.parent
+    flash = _flash_map_entry(slot0)[0] or slot0.parent.parent
     erase = flash.props.get("erase-block-size")
     write = flash.props.get("write-block-size")
     if erase is None or write is None:
@@ -273,58 +275,93 @@ def _read_slot_layout(
         "scratch": scratch.regs[0].size if scratch is not None else None,
     }
     if strict:
-        if slot1.parent.parent is not flash:
-            invalid("both logical swap slots must be on the same flash device")
-        flash_reg = flash.regs[0]
-        layout["flash_base"] = flash_reg.addr
-
-        def region(node: object) -> tuple[int, int]:
-            reg = node.regs[0]
-            offset = reg.addr
-            if "zephyr,mapped-partition" in node.compats:
-                offset -= flash_reg.addr
-            return offset, offset + reg.size
-
-        for index, slot in enumerate((slot0, slot1)):
-            offset, end = region(slot)
-            if (
-                erase.val <= 0
-                or write.val <= 0
-                or offset < 0
-                or end > flash_reg.size
-                or offset % erase.val
-                or offset % write.val
-            ):
-                invalid("%s is outside flash or misaligned to physical rows", slot.path)
-            layout[f"slot{index}_offset"] = offset
-        # MCUboot, the settings storage and anything else on this flash must stay
-        # clear of both slots, including the swap status in the slot trailers
-        for label in ("boot_partition", "storage_partition"):
-            node = edt.label2node.get(label)
-            layout[label] = (
-                region(node)
-                if node is not None and node.parent.parent is flash
-                else None
-            )
-        partitions = {
-            node.path: node
-            for node in getattr(slot0.parent, "children", {}).values()
-            if node.regs
-        }
-        for node in (
-            slot0,
-            slot1,
-            edt.label2node.get("boot_partition"),
-            edt.label2node.get("storage_partition"),
-            getattr(edt, "chosen_nodes", {}).get("zephyr,settings-partition"),
-        ):
-            if node is not None and node.regs and node.parent.parent is flash:
-                partitions[node.path] = node
-        regions = sorted((*region(node), node.path) for node in partitions.values())
-        for (_, end, path), (start, _, next_path) in pairwise(regions):
-            if start < end:
-                invalid("%s and %s overlap", path, next_path)
+        _check_flash_map(edt, flash, slot0, slot1, layout, invalid)
     return layout
+
+
+def _flash_map_entry(node: Any) -> tuple[Any, int | None]:
+    """The flash device node and offset Zephyr's flash_map gives a partition node.
+
+    As flash_map_default.c and PARTITION_NODE_OFFSET(): a zephyr,mapped-partition
+    anywhere below a soc-nv-flash node, at its address minus the flash's; a child of
+    fixed-partitions at its own offset in the grandparent; a child of
+    fixed-subpartitions at the subpartitions' offset plus its own. (None, None) for
+    any other node.
+    """
+    if not node.regs:
+        return None, None
+    reg = node.regs[0]
+    if "zephyr,mapped-partition" in node.compats:
+        flash = node.parent
+        while flash is not None and "soc-nv-flash" not in flash.compats:
+            flash = flash.parent
+        if flash is None or not flash.regs:
+            return None, None
+        return flash, reg.addr - flash.regs[0].addr
+    parent = node.parent
+    if parent is None or parent.parent is None:
+        return None, None
+    if "fixed-partitions" in parent.compats:
+        return parent.parent, reg.addr
+    if "fixed-subpartitions" in parent.compats and parent.regs:
+        return parent.parent.parent, parent.regs[0].addr + reg.addr
+    return None, None
+
+
+def _check_flash_map(
+    edt: Any,
+    flash: Any,
+    slot0: Any,
+    slot1: Any,
+    layout: dict[str, int | None],
+    invalid: Callable[..., None],
+) -> None:
+    """Slot offsets into layout, and fail unless every flash-map partition on the
+    slots' flash, wherever it sits in the devicetree, stays clear of every other.
+
+    MCUboot, the settings storage and anything else must not reach into a slot,
+    including the swap status in the slot trailers.
+    """
+    if _flash_map_entry(slot0)[0] is not flash or not flash.regs:
+        invalid("%s is not a partition of a flash device", slot0.path)
+        return
+    if _flash_map_entry(slot1)[0] is not flash:
+        invalid("both logical swap slots must be on the same flash device")
+    flash_reg = flash.regs[0]
+    layout["flash_base"] = flash_reg.addr
+    regions: dict[str, tuple[int, int]] = {}
+    for node in edt.nodes:
+        # flash_map takes okay mapped partitions and all children of okay
+        # fixed-partitions
+        owner = node if "zephyr,mapped-partition" in node.compats else node.parent
+        if owner is None or owner.status != "okay":
+            continue
+        device, offset = _flash_map_entry(node)
+        if device is flash and offset is not None:
+            regions[node.path] = (offset, offset + node.regs[0].size)
+    settings = getattr(edt, "chosen_nodes", {}).get("zephyr,settings-partition")
+    if settings is not None and _flash_map_entry(settings)[0] is None:
+        invalid("zephyr,settings-partition %s is not a flash partition", settings.path)
+    for index, slot in enumerate((slot0, slot1)):
+        offset, end = regions.get(slot.path, (-1, -1))
+        if (
+            layout["sector"] <= 0
+            or layout["write_size"] <= 0
+            or offset < 0
+            or end > flash_reg.size
+            or offset % layout["sector"]
+            or offset % layout["write_size"]
+        ):
+            invalid("%s is outside flash or misaligned to physical rows", slot.path)
+        layout[f"slot{index}_offset"] = offset
+    # The bootloader and the settings storage must also match between images
+    for label in ("boot_partition", "storage_partition"):
+        node = edt.label2node.get(label)
+        layout[label] = regions.get(node.path) if node is not None else None
+    ordered = sorted((*region, path) for path, region in regions.items())
+    for (_, end, path), (start, _, next_path) in pairwise(ordered):
+        if start < end:
+            invalid("%s and %s overlap", path, next_path)
 
 
 def _geometry_value(config: dict[str, str], symbol: str, default: int = 0) -> int:
