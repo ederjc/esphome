@@ -966,8 +966,14 @@
 // Emitted by deep_sleep/__init__.py when wakeup_pin: is set on Zephyr RTOS builds, whose
 // deep_sleep families are these (see ZephyrGPIOPin::arm_wakeup()).
 #if defined(USE_ZEPHYR_VARIANT_FAMILY_NORDIC) || defined(USE_ZEPHYR_VARIANT_FAMILY_ESP32) || \
-    defined(USE_ZEPHYR_VARIANT_FAMILY_STM32)
+    defined(USE_ZEPHYR_VARIANT_FAMILY_STM32) || defined(USE_ZEPHYR_VARIANT_FAMILY_INFINEON_PSOC6)
 #define USE_DEEP_SLEEP_ZEPHYR_WAKEUP_PIN
+#endif
+
+// Emitted by deep_sleep/__init__.py on Zephyr RTOS variants whose RTC alarm wakes the
+// chip from sys_poweroff() (ZephyrVariant.poweroff_rtc_wake).
+#ifdef USE_ZEPHYR_VARIANT_FAMILY_INFINEON_PSOC6
+#define USE_DEEP_SLEEP_ZEPHYR_RTC_WAKE
 #endif
 
 // Emitted by zephyr/__init__.py for Zephyr RTOS variants with a watchdog, unless

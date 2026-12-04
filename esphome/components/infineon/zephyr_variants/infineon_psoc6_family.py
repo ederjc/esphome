@@ -12,7 +12,12 @@ CPU_ARCH = "arm"
 DTS_HAL_MODULES = ("hal_infineon",)
 PIN_NOTATION = "dotted"
 USB_UART_TYPE = None
-HAS_POWEROFF = False
+# See ZephyrVariant.has_poweroff, poweroff_rtc_wake and poweroff_wakeup_pins.
+# sys_poweroff() enters Hibernate, which an RTC alarm or the P0.4/P1.4 wakeup pins
+# of PSOC 6 02 devices end with a reset.
+HAS_POWEROFF = True
+POWEROFF_RTC_WAKE = True
+POWEROFF_WAKEUP_PINS = (4, 12)
 
 
 def wifi_check_board(board: str) -> None:

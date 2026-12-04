@@ -5,6 +5,14 @@
 #include "esphome/core/wake.h"
 #include <zephyr/sys/poweroff.h>
 #include <algorithm>
+#ifdef USE_DEEP_SLEEP_ZEPHYR_RTC_WAKE
+#include <cerrno>
+#include <ctime>
+#include <zephyr/device.h>
+#include <zephyr/devicetree.h>
+#include <zephyr/drivers/rtc.h>
+#include <zephyr/sys/timeutil.h>
+#endif
 
 namespace esphome::deep_sleep {
 
@@ -35,6 +43,39 @@ static bool wakeable_delay_feed_wdt(uint32_t ms) {
   }
   return false;
 }
+
+#ifdef USE_DEEP_SLEEP_ZEPHYR_RTC_WAKE
+BUILD_ASSERT(DT_NODE_HAS_STATUS_OKAY(DT_ALIAS(rtc)), "deep_sleep needs an enabled devicetree node with the rtc alias");
+
+static const struct device *const RTC_DEV = DEVICE_DT_GET(DT_ALIAS(rtc));
+static constexpr uint16_t RTC_WAKE_ALARM_ID = 0;
+static constexpr uint16_t RTC_WAKE_ALARM_MASK = RTC_ALARM_TIME_MASK_SECOND | RTC_ALARM_TIME_MASK_MINUTE |
+                                                RTC_ALARM_TIME_MASK_HOUR | RTC_ALARM_TIME_MASK_MONTHDAY |
+                                                RTC_ALARM_TIME_MASK_MONTH;
+
+// Sets RTC alarm 0 so that it wakes the chip from sys_poweroff() after at least `ms`. The alarm matches whole
+// seconds, so it fires up to one second late. An RTC without a time starts at 2000-01-01 00:00:00 UTC.
+static int arm_rtc_wakeup(uint32_t ms) {
+  struct rtc_time now{};
+  int err = rtc_get_time(RTC_DEV, &now);
+  if (err == -ENODATA) {
+    now = {};
+    now.tm_year = 100;
+    now.tm_mday = 1;
+    now.tm_isdst = -1;
+    err = rtc_set_time(RTC_DEV, &now);
+  }
+  if (err != 0) {
+    return err;
+  }
+  // The current second has partly elapsed; one more keeps the sleep at least `ms` long
+  const time_t wake = timeutil_timegm(rtc_time_to_tm(&now)) + (static_cast<time_t>(ms) + 999) / 1000 + 1;
+  struct rtc_time alarm{};
+  gmtime_r(&wake, rtc_time_to_tm(&alarm));
+  alarm.tm_isdst = -1;
+  return rtc_alarm_set_time(RTC_DEV, RTC_WAKE_ALARM_ID, RTC_WAKE_ALARM_MASK, &alarm);
+}
+#endif
 
 // A wake from System OFF is not told apart from a reset yet.
 WakeupCause get_wakeup_cause() { return WAKEUP_CAUSE_NONE; }
@@ -74,6 +115,26 @@ void DeepSleepComponent::deep_sleep_() {
   bool woke = false;
 #ifdef USE_DEEP_SLEEP_ZEPHYR_WAKEUP_PIN
   const bool level = this->wakeup_level_();
+#endif
+#ifdef USE_DEEP_SLEEP_ZEPHYR_RTC_WAKE
+  if (this->sleep_duration_.has_value()) {
+    const uint32_t ms = static_cast<uint32_t>(*this->sleep_duration_ / 1000);
+    if (const int err = arm_rtc_wakeup(ms); err == 0) {
+#ifdef USE_DEEP_SLEEP_ZEPHYR_WAKEUP_PIN
+      if (const int pin_err = this->wakeup_pin_->arm_wakeup(level); pin_err != 0) {
+        ESP_LOGE(TAG, "Wakeup pin cannot wake the chip: %d", pin_err);
+      }
+#endif
+      sys_poweroff();
+    } else {
+      ESP_LOGE(TAG, "Setting the RTC wakeup alarm failed: %d", err);
+    }
+    // Components are already torn down: wait in RAM, then restart as a wakeup would
+    wakeable_delay_feed_wdt(ms);
+    arch_restart();
+  }
+#endif
+#ifdef USE_DEEP_SLEEP_ZEPHYR_WAKEUP_PIN
   // Ends a timed wait early; the edge is the logical one, the pin applies its own inversion
   this->wakeup_pin_->attach_interrupt(
       wakeup_pin_isr, static_cast<void *>(nullptr),
@@ -113,6 +174,12 @@ void DeepSleepComponent::deep_sleep_() {
 }
 
 bool DeepSleepComponent::should_teardown_() {
+#ifdef USE_DEEP_SLEEP_ZEPHYR_RTC_WAKE
+  // A timed sleep powers off as well, woken by the RTC alarm
+  if (this->sleep_duration_.has_value()) {
+    return true;
+  }
+#endif
   if (this->sleep_duration_.has_value()) {
     return false;
   }

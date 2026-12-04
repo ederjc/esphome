@@ -19,10 +19,12 @@ from esphome.components.esp32 import (
 )
 from esphome.components.zephyr import (
     zephyr_add_prj_conf,
+    zephyr_require_rtc,
     zephyr_variant,
     zephyr_variant_family_name,
     zephyr_variant_name,
 )
+from esphome.components.zephyr.gpio import pin_summary
 from esphome.components.zephyr.variants import variant_value
 from esphome.config_helpers import filter_source_files_from_platform
 import esphome.config_validation as cv
@@ -169,10 +171,25 @@ def validate_pin_number_esp32(value: ConfigType) -> ConfigType:
     return value
 
 
-def validate_pin_number(value: ConfigType) -> ConfigType:
-    if not CORE.is_esp32:
+def validate_pin_number_zephyr(value: ConfigType) -> ConfigType:
+    if (variant := zephyr_variant()) is None:
         return value
-    return validate_pin_number_esp32(value)
+    valid_pins = variant_value(variant, "poweroff_wakeup_pins")
+    if valid_pins is not None and value[CONF_NUMBER] not in valid_pins:
+        raise cv.Invalid(
+            "Only pins "
+            + "; ".join(pin_summary(variant, pin) for pin in valid_pins)
+            + " support wakeup"
+        )
+    return value
+
+
+def validate_pin_number(value: ConfigType) -> ConfigType:
+    if CORE.is_esp32:
+        return validate_pin_number_esp32(value)
+    if CORE.using_toolchain_zephyr:
+        return validate_pin_number_zephyr(value)
+    return value
 
 
 def validate_wakeup_pin(
@@ -494,13 +511,25 @@ async def to_code(config: ConfigType) -> None:
 
     cg.add_optional(var.set_touch_wakeup, config.get(CONF_TOUCH_WAKEUP))
     if CORE.using_zephyr:
-        # Devices are suspended when CPU is entering a low power state
-        # https://github.com/nrfconnect/sdk-zephyr/blob/v3.7.99-ncs2-2/doc/services/pm/device.rst#system-managed-device-power-management
-        zephyr_add_prj_conf("PM_DEVICE", True)
-        if "zigbee" not in CORE.loaded_integrations:
-            zephyr_add_prj_conf("POWEROFF", True)
+        _zephyr_to_code()
 
     cg.add_define("USE_DEEP_SLEEP")
+
+
+def _zephyr_to_code() -> None:
+    # Devices are suspended when CPU is entering a low power state
+    # https://github.com/nrfconnect/sdk-zephyr/blob/v3.7.99-ncs2-2/doc/services/pm/device.rst#system-managed-device-power-management
+    zephyr_add_prj_conf("PM_DEVICE", True)
+    if "zigbee" in CORE.loaded_integrations:
+        return
+    zephyr_add_prj_conf("POWEROFF", True)
+    if CORE.using_toolchain_zephyr and variant_value(
+        zephyr_variant(), "poweroff_rtc_wake"
+    ):
+        # A sleep_duration powers off too, and an RTC alarm wakes the chip
+        zephyr_require_rtc("deep_sleep")
+        zephyr_add_prj_conf("RTC_ALARM", True)
+        cg.add_define("USE_DEEP_SLEEP_ZEPHYR_RTC_WAKE")
 
 
 DEEP_SLEEP_ACTION_SCHEMA = cv.Schema(
