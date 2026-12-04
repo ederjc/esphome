@@ -1,0 +1,209 @@
+# RTC, deep sleep and USB on PSOC 6
+
+This page covers milestone M3b on the CY8CKIT-062S2-AI. It adds a
+`zephyr_rtc` time platform and lets `deep_sleep` use Hibernate. It also
+describes why USB CDC-ACM is not available yet. The items are compiled, not
+tested on hardware. Follow [Hardware test procedure](#hardware-test-procedure)
+before relying on them.
+
+## Zephyr dependency
+
+The [Zephyr branch `feat/psoc6-rtc-poweroff`](https://github.com/ederjc/zephyr/tree/feat/psoc6-rtc-poweroff)
+(head `4af9451566ec66f0f5e3594b3b6b4dea88633b02`, based on `ifx/v4.5.0`)
+provides:
+
+- PSOC 6 `sys_poweroff()`, which enters Hibernate. The SoC selects
+  `HAS_POWEROFF`. Early boot unfreezes the I/O after a Hibernate wakeup and
+  clears the Hibernate wakeup sources.
+- The `rtc0` (`infineon,rtc`) node for PSOC 6 02. It also adds the `clk_wco`,
+  `clk_ilo` and `clk_lf` low-frequency clock nodes.
+- WCO support on the PSOC 6 pins P0.0 and P0.1 in the clock driver.
+- CAT1A support in `rtc_infineon.c`. When the node has `wakeup-source`, an armed
+  alarm also arms the Hibernate RTC alarm wakeup.
+- Hibernate wakeup pins in `gpio_infineon.c`. `GPIO_INT_WAKEUP` with a level
+  interrupt arms P1.4 (wakeup pin 0) or P0.4 (wakeup pin 1).
+- Board changes for `cy8ckit_062s2_ai`: WCO, LFCLK from WCO, and an enabled
+  `rtc0` with the `rtc` alias and `wakeup-source`.
+
+The fixtures follow the branch, not a tag. After review:
+
+1. Tag the reviewed commit, for example `ifx-psoc6-v4.5.0-rtc.1`.
+2. Change `ref:` in `tests/components/infineon/test-rtc-deep-sleep.zephyr.yaml`
+   and `test-deep-sleep-pin.zephyr.yaml` to that tag.
+3. Pin the tag in [CI](../.github/workflows/ifx-ci.yml), as for PDM.
+
+The default framework reference `ifx-psoc6-v4.5.0-core.1` has no PSOC 6 RTC
+node. With that reference, `zephyr_rtc` and `deep_sleep` stop at code
+generation and report a missing real-time clock. Move the default to a tag that
+contains these commits before users depend on it.
+
+## RTC time: `zephyr_rtc`
+
+```yaml
+time:
+  - platform: zephyr_rtc
+    id: rtc_time
+```
+
+`zephyr_rtc` uses the generic [Zephyr RTC API](https://docs.zephyrproject.org/latest/hardware/peripherals/rtc.html)
+on the devicetree node with the `rtc` alias. It works with any Zephyr RTC
+driver. The PSOC 6 driver has nothing specific to it. That is the reason for
+the name, as for `zephyr_pwm` and `zephyr_can`. `infineon_rtc` would be too
+narrow.
+
+- During code generation, `zephyr_require_rtc()` reads the board devicetree.
+  It uses the `rtc` alias. Without an alias, it uses the first node with a
+  binding in Zephyr's `bindings/rtc/` folder, preferring enabled nodes. It
+  enables that node and aliases it if needed, and sets `CONFIG_RTC`. If the
+  board has no RTC, the build stops with an error. A `BUILD_ASSERT` checks the
+  same condition again in C++.
+- At setup and every `update_interval`, the platform reads the RTC and sets the
+  system clock. The RTC must hold a valid time (year 2019 or later). A
+  never-set RTC returns `-ENODATA`, which is logged as `RTC time not set`.
+- `zephyr_rtc.write_time` writes the system clock to the RTC.
+  `zephyr_rtc.read_time` reads it back. Use `write_time` from
+  `on_time_sync` of another time source, such as `sntp` or `homeassistant`,
+  as the `ds1307` documentation shows.
+- Zephyr builds have no POSIX time zones, so the RTC is kept in UTC.
+
+### Persistence
+
+The PSOC 6 RTC is in the backup domain and runs from the 32.768 kHz WCO through
+LFCLK. It should keep running through Hibernate, XRES, watchdog and software
+resets. It is lost when the backup supply loses power. Check on the kit whether
+VBACKUP is tied to the main supply; this has not been measured. If the WCO
+does not start, the generated clock startup code stops at boot. The ModusToolbox
+BSP behaves the same way. The board design has a WCO crystal; confirm that it
+oscillates on the bench.
+
+## Deep sleep: Hibernate
+
+```yaml
+deep_sleep:
+  run_duration: 20s
+  sleep_duration: 10s
+  wakeup_pin:            # optional: P0.4 or P1.4 only
+    number: P0.4
+    inverted: true
+    mode:
+      input: true
+      pullup: true
+```
+
+The `infineon` platform now sets `HAS_POWEROFF`, `POWEROFF_RTC_WAKE` and
+`POWEROFF_WAKEUP_PINS = (4, 12)`.
+
+- **`sleep_duration`.** `deep_sleep` sets RTC alarm 0 to the current RTC time
+  plus the duration, rounded up to whole seconds, plus one second. It then
+  enters Hibernate with `sys_poweroff()`. A never-set RTC starts from
+  2000-01-01 00:00:00 UTC. This sets `CONFIG_RTC_ALARM` and the
+  `USE_DEEP_SLEEP_ZEPHYR_RTC_WAKE` define. On other Zephyr platforms a timed
+  sleep still waits in RAM.
+- **Granularity.** The alarm compares whole seconds and the current second has
+  partly elapsed. A whole-second `sleep_duration` therefore lasts more than
+  `sleep_duration` and at most 1 s longer, plus boot time.
+- **If the alarm cannot be set,** the error is logged. The device waits in RAM
+  for the duration and then restarts. Components are already shut down at that
+  point.
+- **Teardown.** Components shut down before a timed sleep as well, because a
+  timed sleep now ends in a reset.
+- **`wakeup_pin`.** Validation accepts only P0.4 (Hibernate wakeup pin 1) and
+  P1.4 (wakeup pin 0). On this kit those pins are BMI270 INT2 and DPS368 INT.
+  The user buttons, including P5.2, cannot wake the chip from Hibernate. The
+  pin is armed for the configured level, low or high. Its pull setting stays
+  configured.
+- **Wake is a reset.** The device boots from the start. `deep_sleep` does not
+  yet distinguish the wake cause. `get_wakeup_cause()` returns `NONE` and
+  `on_wake` does not tell RTC and pin apart.
+- **Reset reason.** hwinfo reports `RESET_LOW_POWER_WAKE`. With
+  `logger: early_message: true`, ESPHome logs
+  `Reset reason: Waking up from low power mode`. Nothing clears the reset
+  reason, so a later software reset may report it again.
+- **While in Hibernate,** the watchdog (ILO) stops, RAM is lost and the I/O
+  states are frozen. The console stops too, so connect again after wake.
+- **Zigbee** does not apply; PSOC 6 has no Zigbee radio.
+
+## USB CDC-ACM: not available
+
+ESPHome's Zephyr `usb_cdc_acm` needs a USB device controller (UDC) driver and a
+devicetree node. Zephyr 4.5 has neither for PSOC 6:
+
+- J2 connects the PSOC 6 USBFS block (full speed, dedicated USBDP/USBDM pins).
+- `infineon,usbhs` with `udc_dwc2` supports the DWC2 USBHS controller of
+  PSOC Edge (PSE84). The PSOC 6 USBFS is a different IP block.
+- `psoc6_02.dtsi` has no USB node. The `*-usb.dtsi` package files contain only
+  pin packages.
+- hal_infineon includes the PDL USBFS device driver (`cy_usbfs_dev_drv`), so a
+  new UDC shim could use it.
+
+USB CDC-ACM therefore needs three pieces:
+
+1. A new `udc_infineon_usbfs` driver implementing the UDC API, with control,
+   bulk and interrupt endpoints, and suspend and resume.
+2. A USBFS node in `psoc6_02.dtsi` with its clocks, enabled on the board as
+   `zephyr_udc0`.
+3. In ESPHome, setting the family `USB_UART_TYPE` to `"CDC_ACM"`.
+
+That is a Zephyr driver project, not part of M3b. `USB_UART_TYPE` stays `None`.
+
+## Verification status
+
+| Item | Compiled | Hardware |
+| --- | --- | --- |
+| `zephyr_rtc` read and write | yes | needs test |
+| RTC keeps time through Hibernate and reset | n/a | needs test |
+| WCO startup on the kit | yes | needs test |
+| Timed Hibernate with RTC alarm wakeup | yes | needs test |
+| Wakeup on P0.4 or P1.4 | yes | needs test |
+| I/O unfreeze after wakeup | yes | needs test |
+| Hibernate current | n/a | needs a measurement |
+| USB CDC-ACM | no (driver missing) | n/a |
+
+Unit tests are in `tests/unit_tests/components/zephyr/test_rtc.py`,
+`test_deep_sleep.py` and `test_dts_lookup.py`. They cover the RTC lookup, enabling the RTC,
+validating the wakeup pin, and the Kconfig options for RTC wakeup. CI compiles
+`test-rtc-deep-sleep.zephyr.yaml` and `test-deep-sleep-pin.zephyr.yaml`.
+
+## Hardware test procedure
+
+This procedure uses only the console UART on KitProg3. Follow
+[hardware testing](HARDWARE_TESTING.md) for bench reservation, locking and
+recovery.
+
+1. Build `tests/components/infineon/test-rtc-deep-sleep.zephyr.yaml`. It has
+   no credentials. The image is
+   `<build path>/psoc6-rtc-deep-sleep/.west_build/zephyr/zephyr/zephyr.hex`
+   and runs without MCUboot.
+2. Program it and open the console at 115200 baud with host timestamps, for
+   example `python -m serial.tools.miniterm` piped through `ts '%.s'`. Record
+   the console output.
+3. **First boot.** Expect `RTC deep sleep boot 1`. Expect `RTC time not set`
+   from `zephyr_rtc` the first time, or a year-2000 time after an earlier
+   Hibernate. Then expect `RTC set to 2026-01-01 00:00:00 UTC`. The
+   `RTC epoch 17672256xx valid 1` lines every 2 s should increase by about 2.
+4. **Hibernate.** About 20 s after boot, expect `Beginning sleep` and
+   `Sleeping for 10000000us`. The console then stops, and the LED (P5.3) stops
+   toggling.
+5. **Wake.** Expect `Reset reason: Waking up from low power mode`, then
+   `RTC deep sleep boot 2`. The RTC epoch should continue without returning to
+   1767225600.
+6. **Timing.** Compare the host timestamp of the last log before Hibernate
+   with the first log after wake. Expect 10–11 s plus boot time. In the logs,
+   the RTC epoch difference over the same interval should match the host time
+   within ±1 s. Repeat for at least five cycles. Over the run, RTC drift
+   against the host should stay within the WCO tolerance (about 20 ppm).
+7. **Reset persistence.** Press the kit's reset (XRES) button, or reset
+   through OpenOCD.
+   `zephyr_rtc` should report a time that continues the earlier one. The boot
+   counter should increase.
+8. **Power loss.** Unplug the kit for 10 s and record whether the RTC kept the
+   time. This answers the VBACKUP question.
+9. **Wakeup pin (optional).** Build `test-deep-sleep-pin.zephyr.yaml`. It
+   hibernates after 30 s without a timer. With the BMI270 left unconfigured,
+   pull P0.4 low through a resistor to GND. The kit should reset and boot with
+   `Reset reason: Waking up from low power mode`. Do not drive the sensor interrupt lines
+   while the sensors are powered and configured.
+10. **Restore.** Restore the recovery image and confirm three heartbeats.
+
+Record the commit, image SHA-256, cycle count, wake delays, drift, and the
+reset reasons on the PR.
