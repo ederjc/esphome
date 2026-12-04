@@ -113,8 +113,10 @@ produced no false detection. Start at 20 or more and tune using the
 
 Sequence, mirroring the Apache driver's `xensiv_bgt60trxx_config()`/
 `start_frame()`: hardware reset, CHIP_ID check, MAIN software reset, writes in
-list order (SFCTL FIFO limit `CREF = fifo_threshold/2 - 1` and MISO high-speed
-off are owned by the component), full readback (mismatches are warnings),
+list order (SFCTL FIFO limit `CREF = fifo_threshold/2 - 1`, MISO high-speed
+off and chirp-metadata `PREFIX_EN` off are owned by the component and are
+enforced with a verified write even if the list omits SFCTL), full readback
+(mismatches are warnings),
 FSM+FIFO reset, then `MAIN.FRAME_START`. Data-ready is the rising IRQ edge on
 the configured pin, with a 50 ms FSTAT watchdog. A frame is read only once FSTAT
 holds a whole frame, in ≤256-sample bursts with a 20 ms per-loop budget.
