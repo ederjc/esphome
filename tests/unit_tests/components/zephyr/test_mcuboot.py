@@ -362,6 +362,28 @@ def test_logical_offset_signed_capacity(tmp_path: Path, size: int) -> None:
     assert image.is_file() is (size == _PSOC6_SIGNABLE)
 
 
+def test_a_failed_check_leaves_nothing_to_deploy(tmp_path: Path) -> None:
+    image = _mcuboot_build(tmp_path, _LOGICAL_BOOT, _PSOC6_SIGNABLE + 1)
+    kept = image.with_name("zephyr.hex")
+    deployable = [
+        image.with_name(name)
+        for name in (
+            "zephyr.signed.hex",
+            "zephyr.signed.confirmed.bin",
+            "zephyr.signed.confirmed.hex",
+            mcuboot.FACTORY_HEX,
+        )
+    ]
+    for path in (kept, *deployable):
+        path.write_text("built")
+    _mcuboot_dir(tmp_path, _psoc6_logical_edt())
+    _uploader_config(tmp_path, _LOGICAL_APP)
+    with patch(_LOAD_EDTLIB), pytest.raises(EsphomeError, match="can only sign"):
+        check_mcuboot_swap_limit(tmp_path, image)
+    assert kept.is_file()
+    assert not any(path.exists() for path in (image, *deployable))
+
+
 @pytest.mark.parametrize(
     "args",
     [

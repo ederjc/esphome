@@ -113,6 +113,7 @@ from .gpio import zephyr_pin_to_code as _zephyr_pin_to_code  # noqa: F401
 from .mcuboot import (  # noqa: F401
     FACTORY_HEX,
     apply_swap_method,
+    is_mcuboot_build,
     validate_swap_method,
     zephyr_skip_bootloader_supported,
 )
@@ -1989,7 +1990,7 @@ def get_download_types(storage_json: StorageJSON) -> list[dict[str, str]]:
                 "download": f"{storage_json.name}.uf2",
             },
         ]
-    elif not (app_dir / "zephyr.signed.bin").is_file():
+    elif not is_mcuboot_build(app_dir):
         types = [
             {
                 "title": "HEX package",
@@ -1998,7 +1999,8 @@ def get_download_types(storage_json: StorageJSON) -> list[dict[str, str]]:
                 "download": f"{storage_json.name}.hex",
             },
         ]
-    # MCUboot does not boot the unsigned zephyr.hex
+    # MCUboot does not boot the unsigned zephyr.hex. A build that failed its
+    # checks has no signed images left (invalidate_signed_images()).
     elif (app_dir / FACTORY_HEX).is_file():
         types = [
             {
@@ -2243,7 +2245,7 @@ def run_compile(args: object, config: ConfigType) -> bool:
         install_git_modules,
         install_toolchain,
     )
-    from .mcuboot import check_mcuboot_swap_limit  # noqa: PLC0415
+    from .mcuboot import check_mcuboot_swap_limit, invalidate_signed_images  # noqa: PLC0415
     from .toolchain import get_idedata  # noqa: PLC0415
 
     variant = zephyr_variant_name()
@@ -2335,9 +2337,14 @@ def run_compile(args: object, config: ConfigType) -> bool:
         raise EsphomeError("Zephyr native build failed")
     log_available_runners(build_dir, zephyr_data().get(KEY_RUNNER))
 
-    check_mcuboot_swap_limit(build_dir, CORE.firmware_bin)
-    if (post_build := _variant_hook("post_build")) is not None:
-        post_build(python_executable, env)
+    try:
+        check_mcuboot_swap_limit(build_dir, CORE.firmware_bin)
+        if (post_build := _variant_hook("post_build")) is not None:
+            post_build(python_executable, env)
+    except BaseException:
+        # Nothing that failed a check may be flashed or uploaded
+        invalidate_signed_images(Path(CORE.firmware_bin).parent)
+        raise
 
     warn_if_idedata_missing(get_idedata)
     return True

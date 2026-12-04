@@ -115,3 +115,28 @@ def test_needs_the_variant_toolchain(build: MagicMock) -> None:
     ):
         run_compile(None, {})
     build.assert_not_called()
+
+
+def test_a_failed_post_build_check_leaves_nothing_to_deploy(
+    build: MagicMock,
+) -> None:
+    app_dir = Path(CORE.firmware_bin).parent
+
+    def west_build(*_args: object, **_kwargs: object) -> bool:
+        app_dir.mkdir(parents=True, exist_ok=True)
+        for name in ("zephyr.hex", "zephyr.signed.bin", "zephyr.signed.hex"):
+            (app_dir / name).write_text("built")
+        return True
+
+    build.side_effect = west_build
+
+    def post_build(*_args: object) -> None:
+        raise EsphomeError("signed with another key")
+
+    with (
+        patch("esphome.components.zephyr._variant_hook", return_value=post_build),
+        pytest.raises(EsphomeError, match="another key"),
+    ):
+        run_compile(None, {})
+
+    assert sorted(path.name for path in app_dir.iterdir()) == ["zephyr.hex"]

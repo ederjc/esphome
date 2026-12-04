@@ -132,12 +132,20 @@ def test_nrf52_offers_the_mcumgr_image_whenever_it_was_built(
 
 
 def _zephyr_files(
-    tmp_path: Path, *built: str, platform: str = "nrf", framework: str | None = None
+    tmp_path: Path,
+    *built: str,
+    platform: str = "nrf",
+    framework: str | None = None,
+    config: str | None = None,
 ) -> list[str]:
-    """The files a Zephyr RTOS platform offers for a build holding *built*."""
+    """The files a Zephyr RTOS platform offers for a build holding *built*, and
+    the app's .config if given."""
     app_dir = tmp_path / ".west_build" / "zephyr" / "zephyr"
     app_dir.mkdir(parents=True)
+    if config is not None:
+        (app_dir / ".config").write_text(config)
     for name in built:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).touch()
     storage = _wizard_storage()
     storage.firmware_bin_path = app_dir / "zephyr.signed.bin"
@@ -185,6 +193,30 @@ def test_zephyr_toolchain_offers_what_the_build_made(
     tmp_path: Path, built: list[str], expected: list[str]
 ) -> None:
     assert _zephyr_files(tmp_path, *built) == expected
+
+
+MCUBOOT_CONFIG = "CONFIG_BOOTLOADER_MCUBOOT=y\n"
+
+
+@pytest.mark.parametrize(
+    ("built", "config", "expected"),
+    [
+        # An MCUboot build whose checks failed and deleted its signed images
+        ([f"{APP}zephyr.hex"], MCUBOOT_CONFIG, []),
+        (
+            [f"{APP}zephyr.hex"],
+            "# CONFIG_BOOTLOADER_MCUBOOT is not set\n",
+            ["zephyr.hex"],
+        ),
+        # Without a .config, a sysbuild MCUboot image marks an MCUboot build
+        ([f"{APP}zephyr.hex", ".west_build/mcuboot/zephyr.hex"], None, []),
+        ([f"{APP}zephyr.hex", f"{APP}zephyr.signed.hex"], None, ["zephyr.signed.hex"]),
+    ],
+)
+def test_zephyr_never_offers_the_unsigned_hex_of_an_mcuboot_build(
+    tmp_path: Path, built: list[str], config: str | None, expected: list[str]
+) -> None:
+    assert _zephyr_files(tmp_path, *built, config=config) == expected
 
 
 @pytest.mark.parametrize(

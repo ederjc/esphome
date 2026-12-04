@@ -654,7 +654,7 @@ def check_mcuboot_swap_limit(build_dir: Path, image: Path) -> None:
             uploader, layout["slot1"], layout["write_size"]
         )
     except EsphomeError:
-        image.unlink(missing_ok=True)
+        invalidate_signed_images(image.parent)
         raise
     if signing_limit is not None and signing_limit < limit:
         limit = signing_limit
@@ -662,7 +662,7 @@ def check_mcuboot_swap_limit(build_dir: Path, image: Path) -> None:
     size = image.stat().st_size
     if size > limit:
         # As nrf52, which never copies an oversized image: nothing to send by mistake
-        image.unlink()
+        invalidate_signed_images(image.parent)
         raise EsphomeError(
             f"The application image is {size} bytes, but {limit_reason} "
             f"{limit} bytes on this board. Remove at least {size - limit} bytes, for "
@@ -672,6 +672,28 @@ def check_mcuboot_swap_limit(build_dir: Path, image: Path) -> None:
         "Application image: %d of %d bytes that can be signed and swapped in",
         size,
         limit,
+    )
+
+
+def invalidate_signed_images(app_dir: Path) -> None:
+    """Delete the signed images and the factory HEX of a build that failed its
+    checks, so neither the dashboard nor an upload can deploy them."""
+    for image in (*app_dir.glob("zephyr.signed*"), app_dir / FACTORY_HEX):
+        if image.suffix in (".bin", ".hex"):
+            image.unlink(missing_ok=True)
+
+
+def is_mcuboot_build(app_dir: Path) -> bool:
+    """Whether the app in app_dir was built for MCUboot, from the build's .config.
+
+    Without one, any signed image or a sysbuild MCUboot image beside the app counts.
+    """
+    config = app_dir / ".config"
+    if config.is_file():
+        return _read_kconfig(config).get("CONFIG_BOOTLOADER_MCUBOOT") == "y"
+    return (
+        any(app_dir.glob("zephyr.signed*"))
+        or (app_dir.parent.parent / "mcuboot").is_dir()
     )
 
 
