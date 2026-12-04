@@ -57,6 +57,10 @@ pad. If `logger: hardware_uart: UART1` or a `uart:` with `port: "&uart1"`
 uses that UART, compilation fails instead. The lookup is generic: every
 enabled devicetree node whose pinctrl claims the pad is disabled.
 
+P10.4 and P10.5 fail compilation while a `microphone: platform: zephyr_dmic`
+is configured: that driver uses `pdm0` whether or not the board enables it.
+The variant's `component_pins` lists these pins and the Wi-Fi pins.
+
 ### Range and scaling
 
 The overlay uses the only configuration the driver accepts: `ADC_GAIN_1`,
@@ -107,12 +111,15 @@ PWM mode, through Zephyr's `infineon,tcpwm-pwm` driver. TCPWM v1 support and
 the PSOC 6 TCPWM nodes are in the Zephyr fork branch
 [`feat/psoc6-tcpwm-pwm`](https://github.com/ederjc/zephyr/tree/feat/psoc6-tcpwm-pwm):
 
-- `drivers: pwm: infineon: tcpwm`: addresses v1 counters by block and number;
+- `drivers: pwm: infineon: tcpwm`: addresses v1 counters by block and number,
+  and fails the build when a legacy `infineon,counter` uses the same counter;
 - `dts: arm: infineon: psoc6_02`: TCPWM0 (8 × 32-bit) and TCPWM1
   (24 × 16-bit) `tcpwmB_N`/`pwmB_N` nodes, and the group 0 peripheral clock
   dividers (`peri0_group0_*`), all disabled;
 - `drivers: clock_control: infineon`: reserves a devicetree divider in the
-  legacy HAL, so cyhal UART, I2C and ADC drivers do not take it as well.
+  legacy HAL, so cyhal UART, I2C and ADC drivers do not take it as well, and
+  checks `clock-div` (the ratio, 1 to 65536 for a 16-bit divider) at build
+  time.
 
 Configurations must use a Zephyr `framework: source:` with those commits (the
 [fixture](../tests/components/infineon/test-pwm.zephyr.yaml) uses the branch
@@ -131,10 +138,13 @@ output:
 Every TCPWM counter drives one pin. A pin can be driven by one counter in
 each TCPWM block, from the PDL `gpio_psoc6_02_124_bga.h` (`CY8C624A`'s
 `pwm_pin_routes`): even pins carry the counter's `line` output, odd pins its
-`line_compl` output. 98 pins on ports 0 to 13 have routes. ESPHome prefers the
-32-bit TCPWM0 counter and falls back to TCPWM1 when another `zephyr_pwm` pin
-already uses that counter. If neither counter is free, or the pin has no TCPWM
-line, configuration validation fails.
+`line_compl` output. 98 pins on ports 0 to 13 have routes. ESPHome assigns
+the pins in pin-number order, so the result does not depend on the order in
+the YAML. Each pin gets its first usable counter (the 32-bit TCPWM0 counter
+before TCPWM1) that still leaves a counter and a clock divider for every
+other pin. A counter is usable when its width and a 16-bit clock divider can
+produce the frequency. Configuration validation fails when no assignment
+exists or the pin has no TCPWM line.
 
 | Pin | TCPWM0 (`ACT_0`, 32-bit) | TCPWM1 (`ACT_1`, 16-bit) | Kit use |
 | --- | --- | --- | --- |
@@ -146,26 +156,32 @@ line, configuration validation fails.
 On a `line_compl` pin, ESPHome inverts the PWM polarity, so the pin still
 carries the requested duty cycle. As for the ADC, enabled board nodes whose
 pinctrl claims the pin (for example SCB1 on P10.0/P10.1) are disabled, and a
-UART that logger or uart uses is an error. A counter that the board devicetree
-enables as a legacy `infineon,counter` (`counterB_N`) is also an error.
+UART that logger or uart uses is an error. So are the Wi-Fi pins (SDIO on P2.0
+to P2.5, `WL_REG_ON` on P2.6 and host wake on P4.1) when `wifi:` is
+configured, and P10.4/P10.5 with a `zephyr_dmic` microphone. A counter that the
+board devicetree enables as a legacy `infineon,counter` (`counterB_N`) is also
+an error.
 
 ### Overlay
 
 For each pin, ESPHome adds a pinctrl node
 `DT_CAT1_PINMUX(port, pin, HSIOM_SEL_ACT_0 or 1)` with `drive-push-pull`,
 enables `tcpwmB_N` and `pwmB_N` and clocks the PWM node from a peripheral
-divider:
+divider. Each counter uses the smallest ratio of `clk_peri` that fits its
+period into the counter: 1 (100 MHz) on the 32-bit TCPWM0 counters. For
+example, 1 kHz is 100000 counts at 100 MHz on TCPWM0, and 50000 counts at
+50 MHz (`clock-div = <2>`) on TCPWM1. Counters with the same ratio share a
+divider.
 
-| Counters | Divider | `clock-div` |
-| --- | --- | --- |
-| TCPWM0 (32-bit) | `peri0_group0_16bit_15` | 1 (100 MHz) |
-| TCPWM1 (16-bit) | `peri0_group0_16bit_14` | smallest that fits the longest period into 16 bits |
+The dividers come from `peri0_group0_16bit_15` downwards to
+`peri0_group0_16bit_8`: the legacy HAL allocates dividers from 0 upwards at
+run time. ESPHome skips a divider that the board devicetree enables or assigns
+to an enabled node, so it never changes the ratio of an existing consumer.
+Validation fails when the pins need more distinct ratios than there are free
+dividers.
 
-The divider choice assumes `clk_peri` = 100 MHz, as on `cy8ckit_062s2_ai`.
-The driver itself reads the real divider frequency. For example, 1 kHz is
-100000 counts at 100 MHz on TCPWM0, and 50000 counts at 50 MHz
-(`clock-div = <2>`) on TCPWM1. 16-bit counters with very different
-frequencies share one divider; validation fails when the highest frequency
+The ratios assume `clk_peri` = 100 MHz, as on `cy8ckit_062s2_ai`. The driver
+itself reads the real divider frequency. Validation fails when a frequency
 would get fewer than 2 counts.
 
 ### Limitations
@@ -174,9 +190,8 @@ would get fewer than 2 counts.
   Zephyr variants.
 - TCPWM v1 has no programmable output for a stopped counter, so the driver
   rejects the `PWM_IFX_TCPWM_OUTPUT_*` flags; ESPHome does not use them.
-- The Wi-Fi pins (SDIO on P2.0 to P2.5, `WL_REG_ON` on P2.6 and host wake on
-  P4.1) come from the ESPHome overlay, not the board devicetree, so they are
-  not checked for conflicts. Do not use them for PWM.
+- At most 8 distinct clock ratios (fewer if the board uses some of those
+  dividers).
 
 ## Validation
 
