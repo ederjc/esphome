@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from dataclasses import dataclass, field
+import math
 from typing import Any
 
 from esphome import pins
@@ -9,11 +10,16 @@ from esphome.components.nrf52.const import DEFAULT_PWM, VARIANT_PWM, VariantPWM
 from esphome.components.nrf52.framework import get_nrf52_variant
 from esphome.components.output import DOMAIN as OUTPUT_DOMAIN
 from esphome.components.zephyr import (
+    zephyr_add_overlay,
     zephyr_add_overlay_builder,
     zephyr_add_prj_conf,
+    zephyr_data,
     zephyr_variant,
     zephyr_variant_family_name,
 )
+from esphome.components.zephyr.const import KEY_BOARD
+from esphome.components.zephyr.dts_lookup import dts_node_enabled
+from esphome.components.zephyr.variants import PWMPinRoute
 import esphome.config_validation as cv
 from esphome.const import (
     CONF_ALLOW_OTHER_USES,
@@ -23,7 +29,7 @@ from esphome.const import (
     CONF_NUMBER,
     CONF_PIN,
 )
-from esphome.core import CORE
+from esphome.core import CORE, EsphomeError
 import esphome.final_validate as fv
 from esphome.types import ConfigType
 
@@ -96,6 +102,8 @@ def _only_on_pwm_hardware(value):
             return value
         if family == "renesas" and _pwm_pin_map():
             return value
+        if family == "infineon_psoc6" and zephyr_variant().pwm_pin_routes:
+            return value
     raise cv.Invalid(
         "zephyr_pwm is only available on platform: nrf52, or when using the zephyr "
         "framework with a variant that has PWM hardware wired up"
@@ -137,6 +145,8 @@ class PWMBlock:
 @dataclass
 class ZephyrPWMData:
     pwm_blocks: list[PWMBlock] = field(default_factory=list)
+    # GPIO -> the route it was given, for variants with pwm_pin_routes
+    pin_routes: dict[int, PWMPinRoute] = field(default_factory=dict)
 
 
 def _get_data() -> ZephyrPWMData:
@@ -221,10 +231,67 @@ def _allocate_blocks_fixed(
     return list(blocks.values())
 
 
+def _allocate_blocks_routed(
+    zephyr_pwm_conf: list[ConfigType],
+    routes: dict[int, tuple[PWMPinRoute, ...]],
+) -> tuple[list[PWMBlock], dict[int, PWMPinRoute]]:
+    """PSOC 6-style allocation: every block is a single-channel counter, and each
+    pin is reachable from a few fixed counters. Give each pin its own counter,
+    preferring earlier routes, and move earlier pins to another of their routes
+    when that frees a counter (bipartite matching by augmenting paths)."""
+    pins: list[tuple[int, int]] = []
+    for cfg in zephyr_pwm_conf:
+        pin_number = cfg[CONF_PIN][CONF_NUMBER]
+        if pin_number not in routes:
+            raise cv.Invalid(
+                f"Pin {pin_number} does not have PWM hardware wired up on this variant"
+            )
+        pins.append((pin_number, int(1e9 / cfg[CONF_FREQUENCY])))
+
+    owner: dict[int, int] = {}
+
+    def assign(index: int, seen: set[int]) -> bool:
+        pin_routes = routes[pins[index][0]]
+        if free := next((r for r in pin_routes if r.block not in owner), None):
+            owner[free.block] = index
+            return True
+        for route in pin_routes:
+            if route.block in seen:
+                continue
+            seen.add(route.block)
+            if assign(owner[route.block], seen):
+                owner[route.block] = index
+                return True
+        return False
+
+    for index, (pin_number, _period_ns) in enumerate(pins):
+        if not assign(index, set()):
+            raise cv.Invalid(
+                f"No free PWM counter reaches pin {pin_number}; the counters wired "
+                "to it already drive other zephyr_pwm pins"
+            )
+
+    pwm_blocks: list[PWMBlock] = []
+    pin_routes: dict[int, PWMPinRoute] = {}
+    for block_id, index in sorted(owner.items()):
+        pin_number, period_ns = pins[index]
+        pwm_blocks.append(PWMBlock(id=block_id, period_ns=period_ns, pins=[pin_number]))
+        pin_routes[pin_number] = next(
+            route for route in routes[pin_number] if route.block == block_id
+        )
+    return pwm_blocks, pin_routes
+
+
 def _allocate_blocks() -> None:
     zephyr_pwm_conf = fv.platform_entries(domain=OUTPUT_DOMAIN, platform=DOMAIN)
 
-    if CORE.using_zephyr and zephyr_variant_family_name() == "rpi_pico":
+    if CORE.using_zephyr and zephyr_variant().pwm_pin_routes:
+        pwm_blocks, _get_data().pin_routes = _allocate_blocks_routed(
+            zephyr_pwm_conf, zephyr_variant().pwm_pin_routes
+        )
+        if zephyr_variant_family_name() == "infineon_psoc6":
+            _psoc6_counter_clock_divs(pwm_blocks)
+    elif CORE.using_zephyr and zephyr_variant_family_name() == "rpi_pico":
         pwm_blocks = _allocate_blocks_fixed(
             zephyr_pwm_conf, _rpi_pico_pwm_slice_channel
         )
@@ -360,10 +427,114 @@ def _overlay_pwm_nordic(pwm_blocks: list[PWMBlock], labels: list[str]) -> str:
     return "\n".join(overlay_parts)
 
 
+# cy8ckit_062s2_ai: FLL 100 MHz, clk_hf0 and clk_peri divide by 1.
+_PSOC6_CLK_PERI_HZ = 100_000_000
+# One peripheral clock divider per counter width; the highest-numbered 16-bit
+# dividers, away from the ones the legacy HAL drivers allocate from 0 upwards.
+_PSOC6_COUNTER_CLOCKS = {32: "peri0_group0_16bit_15", 16: "peri0_group0_16bit_14"}
+
+
+def _psoc6_counter_clock_divs(pwm_blocks: list[PWMBlock]) -> dict[int, int]:
+    """Counter width -> clk_peri divider for the counters in pwm_blocks.
+
+    The counters of one width share a divider, so it is the smallest one that
+    fits the longest of their periods into the counter."""
+    counter_bits = zephyr_variant().pwm_counter_bits
+    longest: dict[int, int] = {}
+    shortest: dict[int, int] = {}
+    for block in pwm_blocks:
+        bits = counter_bits[block.id]
+        longest[bits] = max(longest.get(bits, 0), block.period_ns)
+        shortest[bits] = min(shortest.get(bits, block.period_ns), block.period_ns)
+    divs = {}
+    for bits, period_ns in longest.items():
+        max_cycles = (1 << bits) - 1
+        div = max(1, math.ceil(_PSOC6_CLK_PERI_HZ * period_ns / 1e9 / max_cycles))
+        if div > 1 << 16:
+            raise cv.Invalid(f"PWM frequency is too low for a {bits}-bit counter")
+        if _PSOC6_CLK_PERI_HZ * shortest[bits] / 1e9 / div < 2:
+            raise cv.Invalid(
+                f"The {bits}-bit PWM counters share one clock; their frequencies "
+                "are too far apart to fit one counter clock"
+            )
+        divs[bits] = div
+    return divs
+
+
+def _psoc6_claim_pin(label: str, pin: int) -> bool:
+    """Take pin for the PWM node label and return whether its output is inverted.
+
+    Disables the board nodes whose pinctrl claims the pin, and rejects a counter
+    that the board already uses through the legacy infineon,counter driver: both
+    would program the same TCPWM counter. A line_compl pin carries the inverted
+    counter output."""
+    from esphome.components.infineon.zephyr_variants.infineon_psoc6_family import (  # noqa: PLC0415
+        release_board_pin,
+    )
+
+    for board_label in release_board_pin(pin, "PWM"):
+        zephyr_add_overlay(f'&{board_label} {{ status = "disabled"; }};')
+    counter = label.replace("pwm", "counter", 1)
+    if dts_node_enabled(zephyr_data()[KEY_BOARD], counter):
+        raise EsphomeError(
+            f"PWM pin {pin} needs TCPWM counter '{counter}', which the board "
+            "devicetree enables as a counter"
+        )
+    return _get_data().pin_routes[pin].complementary
+
+
+def _overlay_pwm_psoc6(pwm_blocks: list[PWMBlock], labels: list[str]) -> str:
+    """PSOC 6 overlay: per counter, its own pinctrl node on the pin's TCPWM line
+    function, the parent counter node (tcpwmB_N for pwmB_N) enabled, and a
+    peripheral clock divider shared by the counters of one width."""
+    gpio_port_width = zephyr_variant().gpio_port_width
+    counter_bits = zephyr_variant().pwm_counter_bits
+    pin_routes = _get_data().pin_routes
+    divs = _psoc6_counter_clock_divs(pwm_blocks)
+    pinctrls = []
+    parts = ["#include <zephyr/dt-bindings/pinctrl/ifx_cat1-pinctrl.h>"]
+    for block in pwm_blocks:
+        label = labels[block.id]
+        (pin,) = block.pins
+        port, pin_in_port = divmod(pin, gpio_port_width)
+        function = pin_routes[pin].function
+        pinctrls.append(f"""
+            {label}_default_custom: {label}_default_custom {{
+                pinmux = <DT_CAT1_PINMUX({port}, {pin_in_port}, {function})>;
+                drive-push-pull;
+            }};""")
+        parts.append(f"""
+        &{label.replace("pwm", "tcpwm", 1)} {{
+            status = "okay";
+        }};
+
+        &{label} {{
+            status = "okay";
+            pinctrl-0 = <&{label}_default_custom>;
+            pinctrl-names = "default";
+            clocks = <&{_PSOC6_COUNTER_CLOCKS[counter_bits[block.id]]}>;
+        }};""")
+    parts.extend(
+        f"""
+        &{_PSOC6_COUNTER_CLOCKS[bits]} {{
+            status = "okay";
+            clock-div = <{div}>;
+        }};"""
+        for bits, div in sorted(divs.items())
+    )
+    parts.append(f"""
+        &pinctrl {{
+         {"\n".join(pinctrls)}
+        }};""")
+    return "\n".join(parts)
+
+
 def _overlay_pwm() -> str:
     pwm_blocks: list[PWMBlock] = _get_data().pwm_blocks
     if CORE.using_zephyr:
         family = zephyr_variant_family_name()
+        if family == "infineon_psoc6":
+            return _overlay_pwm_psoc6(pwm_blocks, _pwm_node_labels())
         if family == "rpi_pico":
             return _overlay_pwm_rpi_pico(pwm_blocks)
         if family == "renesas":
@@ -394,6 +565,8 @@ async def to_code(config: ConfigType) -> None:
 
     pin_inverted = pin.get(CONF_INVERTED, False)
     label = _pwm_node_labels()[pwm_block.id]
+    if CORE.using_zephyr and zephyr_variant_family_name() == "infineon_psoc6":
+        pin_inverted ^= _psoc6_claim_pin(label, pin[CONF_NUMBER])
     var = cg.new_Pvariable(
         config[CONF_ID],
         cg.RawExpression(f"DEVICE_DT_GET_OR_NULL(DT_NODELABEL({label}))"),

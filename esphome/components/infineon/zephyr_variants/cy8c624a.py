@@ -9,6 +9,7 @@ from esphome.components.zephyr.const import CONF_RUNNER
 from esphome.components.zephyr.partitions import BootLayout
 from esphome.components.zephyr.variants import (
     ZEPHYR_MAINLINE,
+    PWMPinRoute,
     ZephyrVariant,
     resolve_variant,
     set_variant_core_data,
@@ -30,6 +31,45 @@ from . import infineon_psoc6_family
 
 _BOARD = infineon_psoc6_family.AI_KIT_BOARD
 
+# TCPWM line outputs of the 124-BGA package from the PDL gpio_psoc6_02_124_bga.h:
+# port -> (TCPWM0 counter, TCPWM1 counter) for pins 0, 1, ... Even pins carry the
+# counter's line output, odd pins its line_compl output. TCPWM0 (8 x 32-bit) uses
+# HSIOM active function 0, TCPWM1 (24 x 16-bit) active function 1.
+_TCPWM_LINES: dict[int, tuple[tuple[int, int], ...]] = {
+    0: ((0, 0), (0, 0), (1, 1), (1, 1), (2, 2), (2, 2)),
+    1: ((3, 3), (3, 3), (4, 12), (4, 12), (5, 13), (5, 14)),
+    2: ((6, 15), (6, 15), (7, 16), (7, 16), (0, 17), (0, 17), (1, 18), (1, 18)),
+    3: ((2, 19), (2, 19), (3, 20), (3, 20), (4, 21), (4, 21)),
+    4: ((5, 22), (5, 22)),
+    5: ((4, 4), (4, 4), (5, 5), (5, 5), (6, 6), (6, 6), (7, 7), (7, 7)),
+    6: ((0, 8), (0, 8), (1, 9), (1, 9), (2, 10), (2, 10), (3, 11), (3, 11)),
+    7: ((4, 12), (4, 12), (5, 13), (5, 13), (6, 14), (6, 14), (7, 15), (7, 15)),
+    8: ((0, 16), (0, 16), (1, 17), (1, 17), (2, 18), (2, 18), (3, 19), (3, 19)),
+    9: ((4, 20), (4, 20), (5, 21), (5, 21), (7, 0), (7, 0), (0, 1), (0, 1)),
+    10: ((6, 22), (6, 22), (7, 23), (7, 23), (0, 0), (0, 0), (1, 2), (1, 2)),
+    11: ((1, 1), (1, 1), (2, 2), (2, 2), (3, 3), (3, 3)),
+    12: ((4, 4), (4, 4), (5, 5), (5, 5), (6, 6), (6, 6), (7, 7), (7, 7)),
+    13: ((0, 8), (0, 8), (1, 9), (1, 9), (2, 10), (2, 10), (3, 11), (3, 11)),
+}
+_TCPWM0_COUNTERS = 8
+_TCPWM1_COUNTERS = 24
+_PWM_NODE_LABELS = [f"pwm0_{n}" for n in range(_TCPWM0_COUNTERS)] + [
+    f"pwm1_{n}" for n in range(_TCPWM1_COUNTERS)
+]
+# Prefer the 32-bit TCPWM0 counters: finer duty steps and lower frequencies.
+_PWM_PIN_ROUTES = {
+    port * 8 + pin: (
+        PWMPinRoute(block=cnt0, function="HSIOM_SEL_ACT_0", complementary=pin % 2 == 1),
+        PWMPinRoute(
+            block=_TCPWM0_COUNTERS + cnt1,
+            function="HSIOM_SEL_ACT_1",
+            complementary=pin % 2 == 1,
+        ),
+    )
+    for port, lines in _TCPWM_LINES.items()
+    for pin, (cnt0, cnt1) in enumerate(lines)
+}
+
 VARIANT = ZephyrVariant(
     name="CY8C624A",
     family_module=infineon_psoc6_family,
@@ -49,6 +89,9 @@ VARIANT = ZephyrVariant(
     # SAR ADC dedicated SARMUX pads P10.0-P10.7 (PASS_SARMUX_PADS<n>_PORT/PIN in the
     # PDL gpio_psoc6_02_124_bga.h). The value is Zephyr's zephyr,input-positive.
     adc1_channel_map={10 * 8 + pin: pin for pin in range(8)},
+    pwm_node_labels=_PWM_NODE_LABELS,
+    pwm_pin_routes=_PWM_PIN_ROUTES,
+    pwm_counter_bits=(32,) * _TCPWM0_COUNTERS + (16,) * _TCPWM1_COUNTERS,
     watchdog_max_timeout_ms=6000,
     transports=frozenset({"wifi"}),
     transport_drivers={"wifi": ("WIFI_AIROC", "airoc_wifi")},

@@ -1,0 +1,164 @@
+"""PSOC 6 TCPWM allocation and devicetree generation in esphome.components.zephyr_pwm."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from esphome.components.zephyr import dts_lookup, zephyr_data
+from esphome.components.zephyr.const import KEY_OVERLAY, KEY_ZEPHYR
+from esphome.components.zephyr.variants import PWMPinRoute
+from esphome.components.zephyr_pwm.output import (
+    PWMBlock,
+    _allocate_blocks_routed,
+    _get_data,
+    _overlay_pwm_psoc6,
+    _psoc6_claim_pin,
+)
+import esphome.config_validation as cv
+from esphome.const import CONF_FREQUENCY, CONF_NUMBER, CONF_PIN
+from esphome.core import CORE, EsphomeError
+from tests.unit_tests.components.zephyr.zephyr_state import VARIANTS, empty_zephyr_data
+
+VARIANT = VARIANTS["CY8C624A"]
+LABELS = VARIANT.pwm_node_labels
+P9_6 = 9 * 8 + 6
+P9_7 = 9 * 8 + 7
+P10_1 = 10 * 8 + 1
+P10_4 = 10 * 8 + 4
+P10_5 = 10 * 8 + 5
+
+
+def _pins(*pins: int, frequency: float = 1000.0) -> list[dict]:
+    return [{CONF_PIN: {CONF_NUMBER: pin}, CONF_FREQUENCY: frequency} for pin in pins]
+
+
+def _allocate(*pins: int, frequency: float = 1000.0):
+    blocks, routes = _allocate_blocks_routed(
+        _pins(*pins, frequency=frequency), VARIANT.pwm_pin_routes
+    )
+    _get_data().pwm_blocks = blocks
+    _get_data().pin_routes = routes
+    return blocks, routes
+
+
+@pytest.fixture(autouse=True)
+def cy8c624a() -> None:
+    CORE.data[KEY_ZEPHYR] = empty_zephyr_data(variant="CY8C624A")
+
+
+def test_routes_follow_the_pdl_pin_table() -> None:
+    """gpio_psoc6_02_124_bga.h: P9_6_TCPWM0_LINE0, P9_6_TCPWM1_LINE1 and
+    P5_3_TCPWM0_LINE_COMPL5, P5_3_TCPWM1_LINE_COMPL5."""
+    assert VARIANT.pwm_pin_routes[P9_6] == (
+        PWMPinRoute(block=0, function="HSIOM_SEL_ACT_0"),
+        PWMPinRoute(block=8 + 1, function="HSIOM_SEL_ACT_1"),
+    )
+    assert VARIANT.pwm_pin_routes[5 * 8 + 3] == (
+        PWMPinRoute(block=5, function="HSIOM_SEL_ACT_0", complementary=True),
+        PWMPinRoute(block=8 + 5, function="HSIOM_SEL_ACT_1", complementary=True),
+    )
+    assert LABELS[0] == "pwm0_0"
+    assert LABELS[9] == "pwm1_1"
+    assert VARIANT.pwm_counter_bits[0] == 32
+    assert VARIANT.pwm_counter_bits[9] == 16
+
+
+def test_pins_sharing_a_counter_use_the_other_tcpwm() -> None:
+    """P9.6 and P10.4 are both TCPWM0 counter 0; P10.4 falls back to TCPWM1."""
+    blocks, routes = _allocate(P9_6, P10_4)
+    assert {block.id: block.pins for block in blocks} == {0: [P9_6], 8: [P10_4]}
+    assert routes[P10_4].function == "HSIOM_SEL_ACT_1"
+
+
+def test_earlier_pin_moves_to_free_a_counter() -> None:
+    """P9.6 and P9.7 only reach TCPWM0 counter 0 and TCPWM1 counter 1, so P10.4
+    gives up TCPWM0 counter 0 for its other counter, TCPWM1 counter 0."""
+    blocks, _ = _allocate(P10_4, P9_6, P9_7)
+    assert {block.id: block.pins for block in blocks} == {
+        0: [P9_7],
+        8: [P10_4],
+        9: [P9_6],
+    }
+
+
+def test_too_many_pins_on_the_same_counters_is_rejected() -> None:
+    """P9.6/P9.7 reach counters 0 and TCPWM1 1, P10.4/P10.5 counters 0 and TCPWM1 0."""
+    with pytest.raises(cv.Invalid, match="No free PWM counter reaches pin"):
+        _allocate(P9_6, P9_7, P10_4, P10_5)
+
+
+def test_pin_without_tcpwm_line_is_rejected() -> None:
+    with pytest.raises(cv.Invalid, match="does not have PWM hardware"):
+        _allocate(1 * 8 + 6)
+
+
+def test_overlay_for_a_32_bit_counter() -> None:
+    blocks, _ = _allocate(P9_6)
+    overlay = _overlay_pwm_psoc6(blocks, LABELS)
+    assert "pinmux = <DT_CAT1_PINMUX(9, 6, HSIOM_SEL_ACT_0)>;" in overlay
+    assert "&tcpwm0_0 {" in overlay
+    assert "pinctrl-0 = <&pwm0_0_default_custom>;" in overlay
+    assert "clocks = <&peri0_group0_16bit_15>;" in overlay
+    assert "clock-div = <1>;" in overlay
+    assert "peri0_group0_16bit_14" not in overlay
+
+
+def test_16_bit_counters_get_a_divided_clock() -> None:
+    """1 kHz needs 100000 cycles at 100 MHz; clk_peri / 2 fits 16 bits."""
+    blocks, _ = _allocate(P9_6, P10_4)
+    overlay = _overlay_pwm_psoc6(blocks, LABELS)
+    assert "pinmux = <DT_CAT1_PINMUX(10, 4, HSIOM_SEL_ACT_1)>;" in overlay
+    assert "&tcpwm1_0 {" in overlay
+    assert "clocks = <&peri0_group0_16bit_14>;" in overlay
+    assert "clock-div = <2>;" in overlay
+
+
+def test_16_bit_counters_reject_frequencies_without_a_common_clock() -> None:
+    blocks, _ = _allocate(P9_6, P10_4, frequency=4.0)
+    blocks.append(PWMBlock(id=9, period_ns=100, pins=[P9_7]))
+    with pytest.raises(cv.Invalid, match="too far apart"):
+        _overlay_pwm_psoc6(blocks, LABELS)
+
+
+@pytest.fixture
+def kit(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """The cy8ckit_062s2_ai's SCB1 UART on P10.0/P10.1, console on SCB5."""
+    CORE.config = {"logger": {"hardware_uart": "UART0"}}
+
+    def node(labels, *pinmux, status="okay"):
+        conf = SimpleNamespace(
+            props={"pinmux": SimpleNamespace(val=list(pinmux))}, children={}
+        )
+        pinctrls = [SimpleNamespace(conf_nodes=[conf])] if pinmux else []
+        return SimpleNamespace(labels=labels, status=status, pinctrls=pinctrls)
+
+    edt = SimpleNamespace(
+        scc_order=[
+            node(["scb1", "uart1"], 10 | 0 << 8 | 18 << 16, 10 | 1 << 8 | 18 << 16),
+            node(["counter0_6"], status="disabled"),
+        ]
+    )
+    monkeypatch.setattr(dts_lookup, "_get_edt", lambda board: edt)
+    return edt
+
+
+def test_line_compl_pin_is_inverted_and_released_from_the_board_uart(
+    kit: SimpleNamespace,
+) -> None:
+    _allocate(P10_1)
+    assert _psoc6_claim_pin("pwm0_6", P10_1) is True
+    assert '&scb1 { status = "disabled"; };' in zephyr_data()[KEY_OVERLAY][""]
+
+
+def test_line_pin_is_not_inverted(kit: SimpleNamespace) -> None:
+    _allocate(P9_6)
+    assert _psoc6_claim_pin("pwm0_0", P9_6) is False
+
+
+def test_counter_enabled_by_the_board_is_rejected(kit: SimpleNamespace) -> None:
+    kit.scc_order[1].status = "okay"
+    _allocate(P10_1)
+    with pytest.raises(EsphomeError, match="'counter0_6'"):
+        _psoc6_claim_pin("pwm0_6", P10_1)

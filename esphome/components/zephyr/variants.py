@@ -164,6 +164,18 @@ class ZephyrModuleTemplate:
         )
 
 
+@dataclass(frozen=True)
+class PWMPinRoute:
+    """One fixed path from a single-channel PWM counter to a pin."""
+
+    # Index into ZephyrVariant.pwm_node_labels
+    block: int
+    # The family's pin-function token for the pinctrl node, e.g. "HSIOM_SEL_ACT_0"
+    function: str
+    # The pin carries the counter's complementary (inverted) output
+    complementary: bool = False
+
+
 @dataclass(frozen=True, kw_only=True)
 class ZephyrVariant:
     """What zephyr needs to know to build one chip."""
@@ -324,6 +336,14 @@ class ZephyrVariant:
     # than freely assignable to any channel the way Nordic's NRF_PSEL pinmux is.
     # Empty = this variant's PWM (if any) uses the free allocator instead.
     pwm_pin_map: dict[int, tuple[int, int]] = field(default_factory=dict)
+    # GPIO -> candidate routes, in preference order, for variants whose PWM blocks
+    # are single-channel counters that reach each pin through one of several fixed
+    # pin functions (PSOC 6 TCPWM). Each block then drives at most one pin.
+    # Empty = pwm_pin_map or the free allocator applies instead.
+    pwm_pin_routes: dict[int, tuple[PWMPinRoute, ...]] = field(default_factory=dict)
+    # Counter width in bits of each pwm_node_labels entry, for variants with
+    # pwm_pin_routes; selects the counter clock and limits the lowest frequency.
+    pwm_counter_bits: tuple[int, ...] = ()
     # Largest `<platform>: watchdog_timeout:` this variant's WDT hardware can actually
     # arm, in milliseconds. None = trust the generic 5-60s schema range (true for
     # every variant whose WDT clock gives it a multi-minute+ ceiling). Some
