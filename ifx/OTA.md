@@ -15,8 +15,9 @@ program a kit.
 
 ## Zephyr version
 
-MCUboot builds need Zephyr tag `ifx-psoc6-v4.5.0-ota.2` or later, as in
-[`ota-ci.yaml`](ota-ci.yaml). From that tag, the app's clock driver resets
+MCUboot builds need Zephyr tag `ifx-psoc6-v4.5.0-ota.2` or a later tag that
+contains it, such as `ifx-psoc6-v4.5.0-int.1` in [`ota-ci.yaml`](ota-ci.yaml)
+(see [Zephyr reference](README.md#zephyr-reference)). From `ota.2`, the app's clock driver resets
 the FLL MCUboot leaves running before it reconfigures `path_mux0`. Before
 it, cyhal lowered the flash wait states to the 8 MHz IMO value while the
 core still ran at 100 MHz, and the app hit a BusFault on its first boot

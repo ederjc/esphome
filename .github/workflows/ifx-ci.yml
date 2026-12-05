@@ -111,6 +111,15 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends device-tree-compiler gperf
+      - name: Check the Zephyr integration tag
+        shell: bash
+        run: |
+          ref='refs/tags/ifx-psoc6-v4.5.0-int.1^{}'
+          resolved=$(git ls-remote --exit-code https://github.com/ederjc/zephyr.git "$ref")
+          if [[ "$resolved" != "9f7b86f7419e05acdfbac65ab9bbc914a56720ba"$'\t'"$ref" ]]; then
+            echo "::error::The Zephyr integration tag no longer points to the reviewed commit."
+            exit 1
+          fi
       - name: Compile Infineon firmware
         if: steps.smoke.outputs.enabled == 'true'
         run: python -m esphome compile "$INFINEON_SMOKE_CONFIG"
@@ -133,12 +142,6 @@ jobs:
         if: steps.smoke.outputs.enabled == 'true'
         shell: bash
         run: |
-          ref='refs/tags/ifx-psoc6-v4.5.0-pwm.1^{}'
-          resolved=$(git ls-remote --exit-code https://github.com/ederjc/zephyr.git "$ref")
-          if [[ "$resolved" != "83220068a973b62dbafea24a186324fc75a42b75"$'\t'"$ref" ]]; then
-            echo "::error::The PWM Zephyr tag no longer points to the reviewed commit."
-            exit 1
-          fi
           yamllint tests/components/infineon/test-pwm.zephyr.yaml
           python -m esphome compile tests/components/infineon/test-pwm.zephyr.yaml
       - name: Check PSoC 6 ADC and PWM pin ownership on the real devicetree
@@ -152,12 +155,6 @@ jobs:
         if: steps.smoke.outputs.enabled == 'true'
         shell: bash
         run: |
-          ref='refs/tags/ifx-psoc6-v4.5.0-rtc.1^{}'
-          resolved=$(git ls-remote --exit-code https://github.com/ederjc/zephyr.git "$ref")
-          if [[ "$resolved" != "c7db6bab56c02d58ae698ebd10266c2a62744438"$'\t'"$ref" ]]; then
-            echo "::error::The RTC Zephyr tag no longer points to the reviewed commit."
-            exit 1
-          fi
           yamllint tests/components/infineon/test-rtc-deep-sleep.zephyr.yaml
           yamllint tests/components/infineon/test-deep-sleep-pin.zephyr.yaml
           yamllint tests/components/infineon/test-deep-sleep-pin-timer.zephyr.yaml
@@ -178,12 +175,6 @@ jobs:
       - name: Compile the PSoC 6 stereo PDM fixture
         shell: bash
         run: |
-          ref='refs/tags/ifx-psoc6-v4.5.0-pdm.3^{}'
-          resolved=$(git ls-remote --exit-code https://github.com/ederjc/zephyr.git "$ref")
-          if [[ "$resolved" != "df499e772715822b2d5bf6c4f45e8a1b66a221ae"$'\t'"$ref" ]]; then
-            echo "::error::The PDMv1 Zephyr tag no longer points to the reviewed commit."
-            exit 1
-          fi
           python -m esphome compile ifx/pdm-stereo-ci.yaml
       - name: Compile the PSoC 6 relative sound-level fixture
         run: python -m esphome compile ifx/sound-level-ci.yaml
@@ -193,14 +184,13 @@ jobs:
         if: steps.smoke.outputs.enabled == 'true'
         shell: bash
         run: |
-          ref='refs/tags/ifx-psoc6-v4.5.0-ota.2^{}'
-          resolved=$(git ls-remote --exit-code https://github.com/ederjc/zephyr.git "$ref")
-          if [[ "$resolved" != "ea8f4d12b80a9b0b72713347df028791af2db4fd"$'\t'"$ref" ]]; then
-            echo "::error::The OTA Zephyr tag no longer points to the reviewed commit."
-            exit 1
-          fi
           yamllint ifx/ota-ci.yaml
           python -m esphome compile ifx/ota-ci.yaml
+      - name: Compile the PSoC 6 integration fixture
+        if: steps.smoke.outputs.enabled == 'true'
+        run: |
+          yamllint ifx/integration-ci.yaml
+          python -m esphome compile ifx/integration-ci.yaml
       - name: Save managed Zephyr workspace and SDK
         if: steps.smoke.outputs.enabled == 'true' && steps.zephyr-cache.outputs.cache-hit != 'true' && github.event_name == 'push'
         uses: actions/cache/save@v6.1.0
