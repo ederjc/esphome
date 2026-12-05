@@ -54,8 +54,11 @@ Any other pin fails code generation with
 The board enables `uart1` on P10.0/P10.1. Selecting either pad adds
 `&scb1 { status = "disabled"; };` to the overlay, so SCB1 does not drive the
 pad. If `logger: hardware_uart: UART1` or a `uart:` with `port: "&uart1"`
-uses that UART, compilation fails instead. The lookup is generic: every
-enabled devicetree node whose pinctrl claims the pad is disabled.
+uses that UART, compilation fails instead. The same applies to the I2C or SPI
+controller that `i2c:` or a hardware `spi:` resolves to (its
+`dts_node_override` or `interface`, else the board's first controller): its
+board pinctrl pins stay with it. The lookup is generic: every other enabled
+devicetree node whose pinctrl claims the pad is disabled.
 
 P10.4 and P10.5 fail compilation while a `microphone: platform: zephyr_dmic`
 is configured: that driver uses `pdm0` whether or not the board enables it.
@@ -143,7 +146,8 @@ the pins in pin-number order, so the result does not depend on the order in
 the YAML. Each pin gets its first usable counter (the 32-bit TCPWM0 counter
 before TCPWM1) that still leaves a counter and a clock divider for every
 other pin. A counter is usable when its width and a 16-bit clock divider can
-produce the frequency. Configuration validation fails when no assignment
+produce the frequency with at least 2 counts; this gives each counter a range
+of usable divider ratios. Configuration validation fails when no assignment
 exists or the pin has no TCPWM line.
 
 | Pin | TCPWM0 (`ACT_0`, 32-bit) | TCPWM1 (`ACT_1`, 16-bit) | Kit use |
@@ -156,7 +160,7 @@ exists or the pin has no TCPWM line.
 On a `line_compl` pin, ESPHome inverts the PWM polarity, so the pin still
 carries the requested duty cycle. As for the ADC, enabled board nodes whose
 pinctrl claims the pin (for example SCB1 on P10.0/P10.1) are disabled, and a
-UART that logger or uart uses is an error. So are the Wi-Fi pins (SDIO on P2.0
+UART, I2C or SPI controller that ESPHome uses is an error. So are the Wi-Fi pins (SDIO on P2.0
 to P2.5, `WL_REG_ON` on P2.6 and host wake on P4.1) when `wifi:` is
 configured, and P10.4/P10.5 with a `zephyr_dmic` microphone. A counter that the
 board devicetree enables as a legacy `infineon,counter` (`counterB_N`) is also
@@ -171,14 +175,17 @@ divider. Each counter uses the smallest ratio of `clk_peri` that fits its
 period into the counter: 1 (100 MHz) on the 32-bit TCPWM0 counters. For
 example, 1 kHz is 100000 counts at 100 MHz on TCPWM0, and 50000 counts at
 50 MHz (`clock-div = <2>`) on TCPWM1. Counters with the same ratio share a
-divider.
+divider. When there are fewer free dividers than distinct ratios, counters
+whose ratio ranges overlap share a divider at the lowest common ratio, at a
+coarser resolution. For example, with one free divider, P9.6 at 1 kHz and
+P10.4 at 4 Hz on TCPWM1 share ratio 382: 261 and 65445 counts.
 
 The dividers come from `peri0_group0_16bit_15` downwards to
 `peri0_group0_16bit_8`: the legacy HAL allocates dividers from 0 upwards at
 run time. ESPHome skips a divider that the board devicetree enables or assigns
-to an enabled node, so it never changes the ratio of an existing consumer.
-Validation fails when the pins need more distinct ratios than there are free
-dividers.
+to an enabled node, or that the `framework: overlays: app:` overlay mentions,
+so it never changes the ratio of an existing consumer. Validation fails when
+the ratio ranges cannot be covered by the free dividers.
 
 The ratios assume `clk_peri` = 100 MHz, as on `cy8ckit_062s2_ai`. The driver
 itself reads the real divider frequency. Validation fails when a frequency
@@ -190,8 +197,8 @@ would get fewer than 2 counts.
   Zephyr variants.
 - TCPWM v1 has no programmable output for a stopped counter, so the driver
   rejects the `PWM_IFX_TCPWM_OUTPUT_*` flags; ESPHome does not use them.
-- At most 8 distinct clock ratios (fewer if the board uses some of those
-  dividers).
+- At most 8 clock dividers (fewer if the board or the app overlay uses some
+  of them); beyond that, frequencies lose resolution or are rejected.
 
 ## Validation
 
