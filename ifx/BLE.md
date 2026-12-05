@@ -8,8 +8,10 @@ platform-neutral consumers work unchanged: `ble_presence`, `ble_rssi`,
 scans. It has no GATT client, connections or advertising, and it does not
 support `bluetooth_proxy`.
 
-**Status:** compile-verified with Wi-Fi in the same image. **It has not been
-tested on hardware.** The bench procedure below is the remaining gate.
+**Status:** compile-verified with Wi-Fi in the same image. Passive scanning
+with `ble_presence` and `ble_rssi` passed on hardware in a BLE-only image (no
+Wi-Fi). Wi-Fi coexistence, active scanning and scan response merging have not
+been verified on hardware; see [Verification status](#verification-status).
 
 ## Configuration
 
@@ -160,7 +162,9 @@ blobs itself.
 
 ## Sizes
 
-Build sizes (`arm-zephyr-eabi-size`, Zephyr `ifx-psoc6-v4.5.0-core.1`):
+Build sizes (`arm-zephyr-eabi-size`), measured on Zephyr
+`ifx-psoc6-v4.5.0-core.1` while ESPHome still added the Bluetooth overlay. That
+tag no longer builds Bluetooth, so these figures are historical:
 
 | Fixture | text | data | bss | Flash used | RAM used |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -177,18 +181,42 @@ its default.
 
 | Item | Status |
 | --- | --- |
-| Config validation, variant/board gating, overlay, Kconfig and blob request | Unit tests in `tests/unit_tests/components/zephyr/test_zephyr_ble_tracker.py` |
+| Config validation, variant/board gating, no Bluetooth overlay, blob request | Unit tests in `tests/unit_tests/components/zephyr/test_zephyr_ble_tracker.py` |
 | Codegen of scan parameters, `BT` and `BT_OBSERVER` | Unit tests |
 | Hub-provider table | `tests/component_tests/ble_device_base/test_hub_binding.py` |
 | Scan control: stop or restart from `on_ble_advertise` and `on_scan_end` (including the `start_scan` action helper), no `on_scan_end` recursion, bounded drain, truthful mode-switch results and failure recovery | Host C++ tests, `script/cpp_unit_test.py zephyr_ble_tracker` (`tests/components/zephyr_ble_tracker/`) |
 | Wi-Fi + tracker + consumers link into one image | Compile, fork CI step "Compile the PSoC 6 Wi-Fi + BLE scanner fixture" |
 | Board DTS branch builds Zephyr's observer sample | Local build only |
-| Controller power-up, patch download, `bt_enable()` success | **Hardware pending** |
-| Advertisements received; `ble_presence`, `ble_rssi`, `ble_scanner` | **Hardware pending** |
+| Controller power-up, patch download, `bt_enable()` success | Hardware, BLE-only image (see below) |
+| Passive continuous scan: `ble_presence` on/off, `ble_rssi`, `on_scan_end` | Hardware, BLE-only image (see below) |
+| `ble_scanner` text sensor | **Hardware pending** (not in the BLE-only image) |
 | Scan response merge and active/passive switch | **Hardware pending** |
-| Wi-Fi throughput and API stability while scanning (combo-chip coexistence) | **Hardware pending** |
-| Enable-thread stack margin, queue drops in busy RF environments | **Hardware pending** |
+| Wi-Fi throughput and API stability while scanning (combo-chip coexistence) | **Hardware pending**; Wi-Fi + BLE images reset on the bench supply ([#38](https://github.com/ederjc/esphome/issues/38)) |
+| Enable-thread stack margin, queue drops in busy RF environments | **Hardware pending**; no drop warnings on the bench (below) |
 | `zephyr_ble_server` together with the tracker | Not built |
+
+### Hardware results
+
+BLE-only bench image: the tracker in passive continuous mode (`window: 30ms`,
+`interval: 100ms`, `duration: 30s`), `ble_presence` and `ble_rssi` on a
+128-bit service UUID, no Wi-Fi or API. A BlueZ advertiser on the host
+toggles on and off. Each run first checks that
+presence stays off without the advertiser, then does 3 on/off cycles and a
+601 s soak while advertising. After each run the recovery image was
+restored and showed 3 heartbeats.
+
+| ESPHome / Zephyr | Bluetooth wiring | on latency | off latency (`timeout: 20s`) | RSSI median | Soak |
+| --- | --- | --- | --- | --- | --- |
+| `c3b5444fb` / `core.1` | ESPHome overlay | 0.4–0.8 s | 19.4–19.8 s | −42 dBm | 1141 RSSI reports, 27 scan ends |
+| `1d63f9356` / `int.1` | ESPHome overlay | 0.2–1.0 s | 19.4–19.8 s | −51 dBm | 1121 RSSI reports, 27 scan ends |
+| `43ea4e07f` / `int.1` | Board DTS | 0.2–1.6 s | 19.8–20.0 s | −51 dBm | 1119 RSSI reports, 27 scan ends |
+
+Every run had no false presence, no presence drop during the soak, no reboot,
+no `[E]` line and no dropped-report warning. The controller reported the same
+identity address in all three runs; whether other kits
+report the same address is not known. One earlier BLE-only run reset during
+the controller patch download, on the bench supply that also resets Wi-Fi
+images (#38).
 
 ## Hardware test procedure
 
