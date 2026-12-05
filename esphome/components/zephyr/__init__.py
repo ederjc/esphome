@@ -115,6 +115,7 @@ from .mcuboot import (  # noqa: F401
     apply_swap_method,
     is_mcuboot_build,
     validate_swap_method,
+    validated_images,
     zephyr_skip_bootloader_supported,
 )
 from .partitions import (  # noqa: F401
@@ -2048,7 +2049,16 @@ def get_download_types(storage_json: StorageJSON) -> list[dict[str, str]]:
     if storage_json.firmware_bin_path is None:
         return []
     app_dir = Path(storage_json.firmware_bin_path).parent
-    if (app_dir / "zephyr.uf2").is_file():
+    mcuboot = is_mcuboot_build(app_dir)
+    # As for flashing and OTA, an MCUboot build offers only the signed images and
+    # factory HEX that passed its checks, not ones an interrupted build left behind.
+    # Its UF2 and serial DFU package hold the unsigned app, so it never offers them.
+    validated = validated_images(app_dir) if mcuboot else set()
+
+    def offered(name: str) -> bool:
+        return name in validated if mcuboot else (app_dir / name).is_file()
+
+    if not mcuboot and (app_dir / "zephyr.uf2").is_file():
         types = [
             {
                 "title": "UF2 package (recommended)",
@@ -2057,7 +2067,7 @@ def get_download_types(storage_json: StorageJSON) -> list[dict[str, str]]:
                 "download": f"{storage_json.name}.uf2",
             },
         ]
-    elif not is_mcuboot_build(app_dir):
+    elif not mcuboot:
         types = [
             {
                 "title": "HEX package",
@@ -2066,9 +2076,8 @@ def get_download_types(storage_json: StorageJSON) -> list[dict[str, str]]:
                 "download": f"{storage_json.name}.hex",
             },
         ]
-    # MCUboot does not boot the unsigned zephyr.hex. A build that failed its
-    # checks has no signed images left (invalidate_signed_images()).
-    elif (app_dir / FACTORY_HEX).is_file():
+    # MCUboot does not boot the unsigned zephyr.hex
+    elif offered(FACTORY_HEX):
         types = [
             {
                 "title": "Factory HEX package",
@@ -2077,7 +2086,7 @@ def get_download_types(storage_json: StorageJSON) -> list[dict[str, str]]:
                 "download": f"{storage_json.name}.factory.hex",
             },
         ]
-    elif (app_dir / "zephyr.signed.hex").is_file():
+    elif offered("zephyr.signed.hex"):
         types = [
             {
                 "title": "Signed app HEX package",
@@ -2091,7 +2100,7 @@ def get_download_types(storage_json: StorageJSON) -> list[dict[str, str]]:
         types = []
     # nRF52 serial DFU package, written next to the build's zephyr/ directory
     dfu_package = Path("..", "..", "..", "firmware.zip")
-    if (app_dir / dfu_package).is_file():
+    if not mcuboot and (app_dir / dfu_package).is_file():
         types.append(
             {
                 "title": "DFU package",
@@ -2100,7 +2109,7 @@ def get_download_types(storage_json: StorageJSON) -> list[dict[str, str]]:
                 "download": f"dfu-{storage_json.name}.zip",
             }
         )
-    if (app_dir / "zephyr.signed.bin").is_file():
+    if offered("zephyr.signed.bin"):
         types.append(
             {
                 "title": "App update package",
