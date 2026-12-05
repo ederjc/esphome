@@ -32,6 +32,13 @@ OTAResponseTypes ZephyrOTABackend::begin(size_t image_size, OTAType ota_type) {
     return OTA_RESPONSE_ERROR_UPDATE_BUSY;
   if (ota_type != OTA_TYPE_UPDATE_APP)
     return OTA_RESPONSE_ERROR_UNSUPPORTED_OTA_TYPE;
+  // Until the running image is confirmed, slot1 holds the image MCUboot reverts to, and
+  // flash_img_init() already erases part of it. Refuse before touching flash.
+  if (!boot_is_img_confirmed()) {
+    ESP_LOGE(TAG, "Running image not confirmed yet; its rollback image is in the update slot. "
+                  "Retry once safe_mode confirms it");
+    return OTA_RESPONSE_ERROR_UPDATE_BUSY;
+  }
 
   int err = flash_img_init(&this->img_ctx_);
   if (err != 0) {

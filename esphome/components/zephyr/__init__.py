@@ -18,6 +18,7 @@ import esphome.config_validation as cv
 from esphome.const import (
     CONF_ADVANCED,
     CONF_BOARD,
+    CONF_DISABLED,
     CONF_FRAMEWORK,
     CONF_LOG_LEVEL,
     CONF_NAME,
@@ -27,6 +28,7 @@ from esphome.const import (
     CONF_PLATFORM,
     CONF_REF,
     CONF_REFRESH,
+    CONF_SAFE_MODE,
     CONF_SOURCE,
     CONF_TOOLCHAIN,
     CONF_TYPE,
@@ -109,7 +111,9 @@ from .dts_lookup import (  # noqa: F401
 )
 from .gpio import zephyr_pin_to_code as _zephyr_pin_to_code  # noqa: F401
 from .mcuboot import (  # noqa: F401
+    FACTORY_HEX,
     apply_swap_method,
+    is_mcuboot_build,
     validate_swap_method,
     zephyr_skip_bootloader_supported,
 )
@@ -1055,6 +1059,7 @@ def _base_to_code(config: ConfigType) -> None:
         # of looking like a silent reboot.
         zephyr_add_prj_conf("EXCEPTION_DEBUG", True)
 
+    CORE.add_job(_mcuboot_confirmation_to_code)
     CORE.add_job(_kconfig_options_to_code, config)
     CORE.add_job(_modules_to_code, config)
     CORE.add_job(_overlays_to_code, config)
@@ -1194,6 +1199,30 @@ def _apply_module_overrides(module_confs: list[ConfigType]) -> None:
                     refresh=source[CONF_REFRESH].total_seconds,
                 ),
             )
+
+
+@coroutine_with_priority(CoroPriority.FINAL)
+async def _mcuboot_confirmation_to_code() -> None:
+    """Confirm the running image in every build MCUboot can revert.
+
+    MCUboot test-boots a swapped-in image and reverts it at the next reset
+    unless the image confirms itself. ota: is not the only way MCUboot gets
+    into a build (a variant can always build it), so this follows sysbuild:
+    safe_mode confirms after a good boot, otherwise zephyr/hal.cpp confirms
+    at boot. Runs before kconfig_options:, so those still win.
+    """
+    sysbuild = zephyr_data()[KEY_SYSBUILD_CONF]
+    if (
+        not sysbuild.get("SB_CONFIG_BOOTLOADER_MCUBOOT", (False,))[0]
+        or sysbuild.get("SB_CONFIG_MCUBOOT_MODE_SINGLE_APP", (False,))[0]
+    ):
+        return
+    # boot_is_img_confirmed() and boot_write_img_confirmed() are in the image manager
+    for option in ("FLASH", "FLASH_MAP", "STREAM_FLASH", "IMG_MANAGER"):
+        zephyr_add_prj_conf(option, True)
+    cg.add_define("USE_ZEPHYR_MCUBOOT")
+    if not CORE.config.get(CONF_SAFE_MODE, {}).get(CONF_DISABLED, True):
+        cg.add_define("USE_OTA_ROLLBACK")
 
 
 @coroutine_with_priority(CoroPriority.FINAL)
@@ -2028,7 +2057,7 @@ def get_download_types(storage_json: StorageJSON) -> list[dict[str, str]]:
                 "download": f"{storage_json.name}.uf2",
             },
         ]
-    else:
+    elif not is_mcuboot_build(app_dir):
         types = [
             {
                 "title": "HEX package",
@@ -2037,6 +2066,29 @@ def get_download_types(storage_json: StorageJSON) -> list[dict[str, str]]:
                 "download": f"{storage_json.name}.hex",
             },
         ]
+    # MCUboot does not boot the unsigned zephyr.hex. A build that failed its
+    # checks has no signed images left (invalidate_signed_images()).
+    elif (app_dir / FACTORY_HEX).is_file():
+        types = [
+            {
+                "title": "Factory HEX package",
+                "description": "MCUboot and the signed app, for flashing via a debug probe.",
+                "file": FACTORY_HEX,
+                "download": f"{storage_json.name}.factory.hex",
+            },
+        ]
+    elif (app_dir / "zephyr.signed.hex").is_file():
+        types = [
+            {
+                "title": "Signed app HEX package",
+                "description": "For flashing via a debug probe onto a device that "
+                "already has MCUboot.",
+                "file": "zephyr.signed.hex",
+                "download": f"app-{storage_json.name}.hex",
+            },
+        ]
+    else:
+        types = []
     # nRF52 serial DFU package, written next to the build's zephyr/ directory
     dfu_package = Path("..", "..", "..", "firmware.zip")
     if (app_dir / dfu_package).is_file():
@@ -2260,7 +2312,13 @@ def run_compile(args: object, config: ConfigType) -> bool:
         install_git_modules,
         install_toolchain,
     )
-    from .mcuboot import check_mcuboot_swap_limit  # noqa: PLC0415
+    from .mcuboot import (  # noqa: PLC0415
+        VALIDATED_IMAGES,
+        check_mcuboot_swap_limit,
+        invalidate_signed_images,
+        is_mcuboot_build,
+        mark_signed_images_validated,
+    )
     from .toolchain import get_idedata  # noqa: PLC0415
 
     variant = zephyr_variant_name()
@@ -2346,15 +2404,25 @@ def run_compile(args: object, config: ConfigType) -> bool:
         west_args=west_args,
         cmake_args=cmake_args,
     )
+    app_dir = Path(CORE.firmware_bin).parent
+    # Only this build's checks can validate its images
+    (app_dir / VALIDATED_IMAGES).unlink(missing_ok=True)
     if not run_command_ok(
         west_cmd, env=env, stream_output=True, cwd=str(framework_path)
     ):
         raise EsphomeError("Zephyr native build failed")
     log_available_runners(build_dir, zephyr_data().get(KEY_RUNNER))
 
-    check_mcuboot_swap_limit(build_dir, CORE.firmware_bin)
-    if (post_build := _variant_hook("post_build")) is not None:
-        post_build(python_executable, env)
+    try:
+        check_mcuboot_swap_limit(build_dir, CORE.firmware_bin)
+        if (post_build := _variant_hook("post_build")) is not None:
+            post_build(python_executable, env)
+        if is_mcuboot_build(app_dir):
+            mark_signed_images_validated(app_dir)
+    except BaseException:
+        # Nothing that failed a check may be flashed or uploaded
+        invalidate_signed_images(app_dir)
+        raise
 
     warn_if_idedata_missing(get_idedata)
     return True
