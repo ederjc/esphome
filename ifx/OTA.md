@@ -2,7 +2,14 @@
 
 `framework: advanced: bootloader: mcuboot` builds MCUboot in front of the
 app. Native ESPHome OTA (`ota: - platform: esphome`) then uploads signed
-images that MCUboot swaps in. **This is not hardware-qualified yet.** Follow
+images that MCUboot swaps in. **Native network OTA is not hardware-qualified.**
+With updates staged over SWD, hardware tests passed MCUboot handoff, swap and
+confirmation, signature rejection, rollback, and swap resume after reset or
+power loss ([results](https://github.com/ederjc/esphome/pull/33#issuecomment-7430924958)).
+Network OTA gates 2–5, including `espota2` transfer and app-side `flash_img`
+staging, remain blocked by
+[#38](https://github.com/ederjc/esphome/issues/38) and are tracked in
+[#42](https://github.com/ederjc/esphome/issues/42). Follow
 [hardware testing](HARDWARE_TESTING.md) and the current OTA issue before you
 program a kit.
 
