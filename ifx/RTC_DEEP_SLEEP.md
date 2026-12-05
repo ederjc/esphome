@@ -75,8 +75,17 @@ needs the Hibernate power-off from these commits.
 `bootloader: mcuboot`. With MCUboot, a Hibernate wake is a reset that MCUboot
 boots. `safe_mode` confirms the running
 image at the orderly shutdown before Hibernate (`boot_is_good_on_shutdown`,
-default on), and without `safe_mode` the image confirms itself at boot. This
-combination builds but has not run on hardware.
+default on), and without `safe_mode` the image confirms itself at boot.
+
+On hardware, the `test-rtc-deep-sleep` fixture with `bootloader: mcuboot`, a
+local development signing key and no `safe_mode` ran on `int.1`. MCUboot
+started on each of 9 boots and chose `Swap type: none` each time. All 7 timed
+wakes reported `Waking up from low power mode`, so the reset reason survives
+MCUboot. The RTC kept counting across each Hibernate and an XRES reset, and
+restarted from 2026-01-01 after power-off, as without MCUboot. Sleep to boot
+took 11.3–12.0 s for a 10 s `sleep_duration`, about 1 s longer than without
+MCUboot, which is plausibly MCUboot validating the image. `safe_mode` with
+MCUboot and Hibernate has not run on hardware.
 
 ## RTC time: `zephyr_rtc`
 
@@ -249,7 +258,8 @@ That is a Zephyr driver project, not part of M3b. `USB_UART_TYPE` stays `None`.
 | WCO startup on the kit | yes | passed |
 | Boot without a running WCO (ILO fallback) | yes | not testable on a working kit |
 | Timed Hibernate with RTC alarm wakeup | yes | passed, 7 cycles |
-| Wakeup on P0.4 | yes | passed, 2 cycles, 0.28–0.44 s latency |
+| Timed Hibernate booted through MCUboot | yes | passed, 7 cycles on `int.1` |
+| Wakeup on P0.4 | yes | passed, 2 cycles, 0.28–0.44 s latency (`rtc.1`); 0.19–0.26 s on `int.1` |
 | Wakeup on P1.4 | yes | needs test |
 | Wakeup pin ends the RAM wait after an alarm failure | yes | needs a fault to test |
 | I/O unfreeze after wakeup | yes | needs test |
@@ -314,7 +324,11 @@ recovery.
 1. Build `tests/components/infineon/test-rtc-deep-sleep.zephyr.yaml`. It has
    no credentials. The image is
    `<build path>/psoc6-rtc-deep-sleep/.west_build/zephyr/zephyr/zephyr.hex`
-   and runs without MCUboot.
+   and runs without MCUboot. To test the MCUboot path, add
+   `bootloader: mcuboot` and a development `signing_key` under
+   `infineon: framework: advanced:` and program `zephyr.factory.hex`, which
+   contains MCUboot and the signed image. Expect `Starting bootloader` and
+   `Swap type: none` before each boot below.
 2. Program it and open the console at 115200 baud with host timestamps, for
    example `python -m serial.tools.miniterm` piped through `ts '%.s'`. Record
    the console output.
