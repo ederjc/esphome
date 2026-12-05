@@ -86,12 +86,20 @@ stale. `zephyr.signed.bin` is the image for OTA.
 
 A build that fails a slot, signing or key check deletes its signed images
 and the factory HEX, so nothing that failed a check can be downloaded,
-flashed or uploaded. A build that passes records their SHA-256 in
-`esphome-validated.json` next to the app. `esphome upload` over a debug probe
-or serial port, and every `west flash` runner ESPHome starts, then refuse an
-MCUboot build unless both signed images match that record. Otherwise a runner
-such as pyOCD would fall back to the unsigned `zephyr.elf`, which MCUboot
-rejects. Recompile to flash again.
+flashed or uploaded. A build that passes records the SHA-256 of every signed
+image it wrote (`zephyr.signed*.bin` and `.hex`, including confirmed images)
+and of the factory HEX in `esphome-validated.json` next to the app.
+
+- Every `west flash` runner ESPHome starts refuses an MCUboot build unless the
+  HEX and BIN files the app's `runners.yaml` names are signed and match that
+  record. Otherwise a runner such as pyOCD would fall back to the unsigned
+  `zephyr.elf`, which MCUboot rejects. A BIN-only build only needs its BIN.
+- A network upload (`platform: esphome` or `web_server`) of the build's own
+  `zephyr.signed.bin` needs a matching record, so a build interrupted before
+  its checks is never sent. An explicit `--file` is sent as given.
+
+Recompile to flash or upload again. The PSoC 6 build itself still needs both
+signed images, which it verifies and merges into the factory HEX.
 
 ## Confirmation and rollback
 
