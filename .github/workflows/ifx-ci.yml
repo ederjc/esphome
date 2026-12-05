@@ -118,13 +118,19 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends device-tree-compiler gperf
-      - name: Check the Zephyr integration tag
+      - name: Check the Zephyr integration tags
         shell: bash
         run: |
           ref='refs/tags/ifx-psoc6-v4.5.0-int.1^{}'
           resolved=$(git ls-remote --exit-code https://github.com/ederjc/zephyr.git "$ref")
           if [[ "$resolved" != "9f7b86f7419e05acdfbac65ab9bbc914a56720ba"$'\t'"$ref" ]]; then
             echo "::error::The Zephyr integration tag no longer points to the reviewed commit."
+            exit 1
+          fi
+          ref='refs/tags/ifx-psoc6-v4.5.0-int.2^{}'
+          resolved=$(git ls-remote --exit-code https://github.com/ederjc/zephyr.git "$ref")
+          if [[ "$resolved" != "3421d7c0d7721a3fe1ea1e53f4ceb3675d39e97e"$'\t'"$ref" ]]; then
+            echo "::error::The USBFS integration tag no longer points to the reviewed commit."
             exit 1
           fi
       - name: Compile Infineon firmware

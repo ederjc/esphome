@@ -237,9 +237,9 @@ The `infineon` platform now sets `HAS_POWEROFF`,
 
 ## USB CDC-ACM logger
 
-The board's J2 connector uses the PSoC 6 USBFS block. The USB CDC topic branch
-implements this opt-in logger; its draft dependency,
-`ifx-psoc6-v4.5.0-int.2`, is not yet published:
+The board's J2 connector uses the PSoC 6 USBFS block. This opt-in logger
+requires the USBFS-capable integration tag `ifx-psoc6-v4.5.0-int.2`
+(`3421d7c0d7721a3fe1ea1e53f4ceb3675d39e97e`):
 
 ```yaml
 logger:

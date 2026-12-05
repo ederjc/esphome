@@ -39,10 +39,13 @@ only after `framework: refresh:` (one day by default). To move to a new
 integration tag, rerun the hardware gates on it and update the fixtures, the
 CI check and this section together.
 
-USB CDC topic fixtures draft the next integration tag,
-`ifx-psoc6-v4.5.0-int.2`, which is not yet published. Do not merge these fixtures
-until the reviewed USBFS dependency is tagged, its exact SHA is checked by CI
-and the hardware gates have passed on that revision.
+USB CDC and USB-logged PDM fixtures pin the annotated integration tag
+`ifx-psoc6-v4.5.0-int.2` (`3421d7c0d7721a3fe1ea1e53f4ceb3675d39e97e`).
+It adds the reviewed USBFS driver and board clocks to `int.1`. Fork CI checks
+both tags against their exact commits. The USBFS sources match the qualified
+HIL inputs apart from a comment spelling correction; logger, echo, target
+reset, software reconnect, endpoint halt/bus reset, suspend/resume and
+PDM/audio coexistence passed.
 
 ## Milestones
 
