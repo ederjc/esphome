@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from types import SimpleNamespace
 
 import pytest
@@ -14,6 +13,7 @@ from esphome.components.zephyr_pwm.output import (
     _get_data,
     _overlay_pwm_psoc6,
     _psoc6_allocate,
+    _psoc6_allocate_for_board,
     _psoc6_claim_pin,
     _psoc6_free_dividers,
 )
@@ -26,7 +26,6 @@ from esphome.const import (
     KEY_TARGET_PLATFORM,
 )
 from esphome.core import CORE, EsphomeError
-import esphome.final_validate as fv
 from tests.unit_tests.components.zephyr.zephyr_state import VARIANTS, empty_zephyr_data
 
 VARIANT = VARIANTS["CY8C624A"]
@@ -296,35 +295,58 @@ def test_pins_of_the_configured_spi_bus_are_rejected(kit: SimpleNamespace) -> No
         _psoc6_claim_pin("pwm0_1", P0_2)
 
 
-@pytest.fixture
-def full_config() -> Iterator[dict]:
-    config: dict = {"infineon": {"framework": {"overlays": {}}}}
-    CORE.data.setdefault(KEY_CORE, {})[KEY_TARGET_PLATFORM] = "infineon"
-    token = fv.full_config.set(config)
-    yield config
-    fv.full_config.reset(token)
-
-
-def test_free_dividers_skip_the_ones_the_app_overlay_uses(
-    kit: SimpleNamespace, full_config: dict
+def test_validation_skips_the_app_overlay_dividers_without_reading_the_board(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    full_config["infineon"]["framework"]["overlays"]["app"] = (
+    """Final validation runs before the Zephyr workspace is installed."""
+
+    def no_workspace(board: str) -> None:
+        raise EsphomeError("the Zephyr workspace is not installed")
+
+    monkeypatch.setattr(dts_lookup, "_get_edt", no_workspace)
+    app = (
         '&peri0_group0_16bit_15 { status = "okay"; clock-div = <4>; };\n'
         "&scb3 { clocks = <&peri0_group0_16bit_12>; };"
     )
-    assert _psoc6_free_dividers() == [
+    platform_conf = {"framework": {"overlays": {"app": app}}}
+    assert _psoc6_free_dividers(platform_conf, check_board=False) == [
         label
         for label in DIVIDERS
         if label not in ("peri0_group0_16bit_15", "peri0_group0_16bit_12")
     ]
 
 
-@pytest.mark.usefixtures("full_config")
+def _divider_node(label: str, status: str = "disabled", props: dict | None = None):
+    return SimpleNamespace(
+        labels=[label], status=status, pinctrls=[], props=props or {}, buses=[]
+    )
+
+
+def test_code_generation_moves_off_the_dividers_the_board_uses(
+    kit: SimpleNamespace,
+) -> None:
+    CORE.data.setdefault(KEY_CORE, {})[KEY_TARGET_PLATFORM] = "infineon"
+    CORE.config["infineon"] = {}
+    _allocate(P9_6)
+    assert _get_data().block_clocks == {0: ("peri0_group0_16bit_15", 1)}
+    kit.scc_order.append(_divider_node("peri0_group0_16bit_15", status="okay"))
+    _get_data().psoc6_conf = _pins(P9_6)
+    _psoc6_allocate_for_board()
+    assert _get_data().block_clocks == {0: ("peri0_group0_16bit_14", 1)}
+    assert _get_data().psoc6_conf is None
+
+
+def test_code_generation_fails_without_a_free_divider(kit: SimpleNamespace) -> None:
+    CORE.data.setdefault(KEY_CORE, {})[KEY_TARGET_PLATFORM] = "infineon"
+    CORE.config["infineon"] = {}
+    kit.scc_order += [_divider_node(label, status="okay") for label in DIVIDERS]
+    _get_data().psoc6_conf = _pins(P9_6)
+    with pytest.raises(EsphomeError, match="board devicetree uses some"):
+        _psoc6_allocate_for_board()
+
+
 def test_free_dividers_skip_the_ones_the_board_uses(kit: SimpleNamespace) -> None:
-    def labeled(label: str, status: str = "disabled", props: dict | None = None):
-        return SimpleNamespace(
-            labels=[label], status=status, pinctrls=[], props=props or {}, buses=[]
-        )
+    labeled = _divider_node
 
     divider_14 = labeled("peri0_group0_16bit_14")
     kit.scc_order += [
@@ -353,4 +375,4 @@ def test_free_dividers_skip_the_ones_the_board_uses(kit: SimpleNamespace) -> Non
             },
         ),
     ]
-    assert _psoc6_free_dividers() == DIVIDERS[2:]
+    assert _psoc6_free_dividers({}, check_board=True) == DIVIDERS[2:]

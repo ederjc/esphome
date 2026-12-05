@@ -154,6 +154,9 @@ class ZephyrPWMData:
     pin_routes: dict[int, PWMPinRoute] = field(default_factory=dict)
     # Block id -> (clock divider node label, division ratio) on PSOC 6
     block_clocks: dict[int, tuple[str, int]] = field(default_factory=dict)
+    # PSOC 6: the zephyr_pwm configs, until to_code redoes the allocation
+    # without the dividers that the board devicetree uses
+    psoc6_conf: list[ConfigType] | None = None
 
 
 def _get_data() -> ZephyrPWMData:
@@ -388,9 +391,13 @@ def _allocate_blocks() -> None:
     zephyr_pwm_conf = fv.platform_entries(domain=OUTPUT_DOMAIN, platform=DOMAIN)
 
     if CORE.using_zephyr and zephyr_variant_family_name() == "infineon_psoc6":
+        # The board devicetree can't be read before code generation installs the
+        # Zephyr workspace; _psoc6_allocate_for_board() checks it then.
+        platform_conf = fv.full_config.get().get(CORE.target_platform) or {}
         pwm_blocks, _get_data().pin_routes, _get_data().block_clocks = _psoc6_allocate(
-            zephyr_pwm_conf, _psoc6_free_dividers()
+            zephyr_pwm_conf, _psoc6_free_dividers(platform_conf, check_board=False)
         )
+        _get_data().psoc6_conf = zephyr_pwm_conf
     elif CORE.using_zephyr and zephyr_variant().pwm_pin_routes:
         pwm_blocks, _get_data().pin_routes, _ = _allocate_blocks_routed(
             zephyr_pwm_conf, zephyr_variant().pwm_pin_routes
@@ -568,24 +575,46 @@ def _psoc6_allocate(
     return pwm_blocks, pin_routes, block_clocks
 
 
-def _psoc6_free_dividers() -> list[str]:
-    """The variant's pwm_clock_dividers that the board devicetree neither enables
-    nor assigns to a node, and that the `framework: overlays: app:` overlay does
-    not mention, so the PWM overlay can set their ratio without changing a
-    divider that the user configures."""
-    board = zephyr_data()[KEY_BOARD]
-    assigned = get_enabled_clock_consumers(board)
-    platform_conf = fv.full_config.get().get(CORE.target_platform) or {}
+def _psoc6_free_dividers(platform_conf: ConfigType, check_board: bool) -> list[str]:
+    """The variant's pwm_clock_dividers that the `framework: overlays: app:`
+    overlay does not mention and, with check_board, that the board devicetree
+    neither enables nor assigns to a node, so the PWM overlay can set their
+    ratio without changing a divider that something else uses."""
     app_overlay = (
         platform_conf.get(CONF_FRAMEWORK, {}).get(CONF_OVERLAYS, {}).get("app", "")
     )
-    return [
+    dividers = [
         label
         for label in zephyr_variant().pwm_clock_dividers
-        if label not in assigned
-        and not dts_node_enabled(board, label)
-        and not re.search(rf"\b{label}\b", app_overlay)
+        if not re.search(rf"\b{label}\b", app_overlay)
     ]
+    if not check_board:
+        return dividers
+    board = zephyr_data()[KEY_BOARD]
+    assigned = get_enabled_clock_consumers(board)
+    return [
+        label
+        for label in dividers
+        if label not in assigned and not dts_node_enabled(board, label)
+    ]
+
+
+def _psoc6_allocate_for_board() -> None:
+    """Redo the PSOC 6 allocation once, at code generation, without the clock
+    dividers that the board devicetree uses."""
+    data = _get_data()
+    if (zephyr_pwm_conf := data.psoc6_conf) is None:
+        return
+    data.psoc6_conf = None
+    dividers = _psoc6_free_dividers(CORE.config[CORE.target_platform], True)
+    try:
+        data.pwm_blocks, data.pin_routes, data.block_clocks = _psoc6_allocate(
+            zephyr_pwm_conf, dividers
+        )
+    except cv.Invalid as err:
+        raise EsphomeError(
+            f"{err.msg} (the board devicetree uses some of the PWM clock dividers)"
+        ) from err
 
 
 def _psoc6_claim_pin(label: str, pin: int) -> bool:
@@ -670,6 +699,8 @@ def _overlay_pwm() -> str:
 
 async def to_code(config: ConfigType) -> None:
     zephyr_add_prj_conf("PWM", True)
+    if CORE.using_zephyr and zephyr_variant_family_name() == "infineon_psoc6":
+        _psoc6_allocate_for_board()
     pin = config[CONF_PIN]
     pwm_blocks: list[PWMBlock] = _get_data().pwm_blocks
     pwm_block = next(
