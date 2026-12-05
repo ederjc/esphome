@@ -142,7 +142,7 @@ fixture. No automatic threshold tuning or target motion is performed.
 
 JSON evidence labels synthetic processing and live acquisition separately and
 sets `physical_range_tested: false` for both. Physical range accuracy and
-real-target detection remain open in [#13](https://github.com/ederjc/esphome/issues/13).
+real-target detection remain open in [#54](https://github.com/ederjc/esphome/issues/54).
 The optional measured-target procedure in [BGT60TR13C.md](../BGT60TR13C.md)
 is still necessary to qualify those claims.
 
