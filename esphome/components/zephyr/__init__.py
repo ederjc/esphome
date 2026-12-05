@@ -1,6 +1,7 @@
 import asyncio
 from collections.abc import Callable
 import importlib
+import itertools
 import logging
 import os
 from pathlib import Path
@@ -78,6 +79,7 @@ from .const import (
     KEY_MODULE_REQUESTS,
     KEY_OVERLAY,
     KEY_OVERLAY_BUILDER,
+    KEY_OVERLAY_BUILDER_LAST,
     KEY_PARTITION_REQUIREMENTS,
     KEY_PM_STATIC,
     KEY_PRJ_CONF,
@@ -207,6 +209,8 @@ class ZephyrData(TypedDict):
     kconfig: str
     sysbuild: bool
     overlay_builder: list[Callable[[], str]]
+    # Run after overlay_builder, see zephyr_add_overlay_builder(last=True)
+    overlay_builder_last: list[Callable[[], str]]
     # Run on the final application devicetree, see zephyr_add_devicetree_check()
     devicetree_checks: list[Callable[[Any], None]]
     # CDC ACM port number -> components that use it
@@ -282,6 +286,7 @@ def zephyr_set_core_data(config: ConfigType) -> None:
             "": "",
         },  # set empty to make sure that overlay is cleared after config change
         overlay_builder=[],
+        overlay_builder_last=[],
         devicetree_checks=[],
         cdc_acm_users={},
         cdc_acm_required=False,
@@ -347,10 +352,14 @@ def zephyr_add_overlay(content: str, image: str = "") -> None:
     data[KEY_OVERLAY][image] += textwrap.dedent(content)
 
 
-def zephyr_add_overlay_builder(func: Callable[[], str]) -> None:
+def zephyr_add_overlay_builder(func: Callable[[], str], *, last: bool = False) -> None:
+    """Register func() to add its overlay text once code generation is complete.
+    A last builder runs after the others, so it can read the application
+    devicetree that their output completes (dts_lookup.get_app_edt())."""
     data = zephyr_data()
-    if func not in data[KEY_OVERLAY_BUILDER]:
-        data[KEY_OVERLAY_BUILDER].append(func)
+    builders = data[KEY_OVERLAY_BUILDER_LAST if last else KEY_OVERLAY_BUILDER]
+    if func not in builders:
+        builders.append(func)
 
 
 def zephyr_add_devicetree_check(func: Callable[[Any], None]) -> None:
@@ -595,7 +604,10 @@ def _write_file_if_changed_or_remove_when_empty(path: Path, content: str) -> boo
 
 def copy_files() -> None:
     toolchain = CORE.using_toolchain_zephyr
-    for builder_func in zephyr_data()[KEY_OVERLAY_BUILDER]:
+    data = zephyr_data()
+    for builder_func in itertools.chain(
+        data[KEY_OVERLAY_BUILDER], data[KEY_OVERLAY_BUILDER_LAST]
+    ):
         overlay_contents = builder_func()
         zephyr_add_overlay(overlay_contents)
     if checks := zephyr_data().get(KEY_DEVICETREE_CHECKS):

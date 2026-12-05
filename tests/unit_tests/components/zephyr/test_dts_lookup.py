@@ -1362,6 +1362,30 @@ def test_get_edt_merges_shield_overlay_text(
     assert '&spi0 { status = "okay"; };' in edt_texts[0]
 
 
+def test_get_edt_adds_label_stubs_the_preprocessed_devicetree_lacks(
+    edt_texts: list[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stub's label defined by the devicetree (here by the board) is skipped;
+    text in strings doesn't count."""
+    board_dir = tmp_path / "boards" / "espressif" / "my_board"
+    board_dir.mkdir(parents=True)
+    (board_dir / "my_board.dts").write_text('/ { a: a { s = "b:"; }; };')
+
+    monkeypatch.setattr(dts_lookup, "get_zephyr_base", lambda: tmp_path)
+    CORE.data[KEY_ZEPHYR] = empty_zephyr_data(shields=[])
+    _get_edt(
+        "my_board",
+        "/* app */",
+        tmp_path,
+        {"a": "/* stub a */", "b": "/* stub b */"},
+    )
+
+    assert "/* stub a */" not in edt_texts[0]
+    assert edt_texts[0].index("/* app */") < edt_texts[0].index("/* stub b */")
+
+
 # ---------------------------------------------------------------------------
 # _find_revision_overlay / get_board_edt revision merge / validate_board_revision
 # ---------------------------------------------------------------------------

@@ -1,4 +1,4 @@
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 import contextlib
 import importlib
 import logging
@@ -289,7 +289,7 @@ def get_labels_changed_from_board(board: str, edt: Any) -> set[str]:
     }
 
 
-def get_app_edt(pending: str = "") -> Any:
+def get_app_edt(pending: str = "", label_stubs: Mapping[str, str] | None = None) -> Any:
     """Return the board devicetree merged with the application overlay that code
     generation has produced so far (component fragments, `framework: overlays:
     app:`, then the output of the overlay builders that already ran), as Zephyr
@@ -297,12 +297,19 @@ def get_app_edt(pending: str = "") -> Any:
     the snippets', and with app.overlay's directory as an include root.
 
     pending is appended to that overlay: a builder's nodes whose labels earlier
-    overlays may reference (phandles and paths resolve after parsing)."""
+    overlays may reference (phandles and paths resolve after parsing).
+
+    label_stubs maps a label that a builder will define later to devicetree
+    source that defines it: the stub is appended, after the C preprocessor, only
+    if the preprocessed devicetree doesn't define that label itself, so that
+    references to it resolve without a duplicate label."""
     zd = CORE.data[KEY_ZEPHYR]
     overlay = zd[KEY_OVERLAY].get("", "")
     if pending:
         overlay = f"{overlay}\n{pending}"
-    return _get_edt(zd[KEY_BOARD], overlay, CORE.relative_build_path("zephyr"))
+    return _get_edt(
+        zd[KEY_BOARD], overlay, CORE.relative_build_path("zephyr"), label_stubs
+    )
 
 
 def get_watchdog_node_label(board: str) -> tuple[str | None, bool]:
@@ -649,7 +656,10 @@ def _load_edtlib(zephyr_base: Path) -> ModuleType:
 
 
 def _get_edt(
-    board: str, app_overlay: str = "", app_overlay_dir: Path | None = None
+    board: str,
+    app_overlay: str = "",
+    app_overlay_dir: Path | None = None,
+    label_stubs: Mapping[str, str] | None = None,
 ) -> Any:
     """Return a parsed, cached edtlib.EDT for board merged with its shields/
     snippets overlays and app_overlay, the application overlay's source, which
@@ -668,13 +678,21 @@ def _get_edt(
     )
     if app_overlay:
         cache_key += (app_overlay, str(app_overlay_dir))
+    if label_stubs:
+        cache_key += (tuple(sorted(label_stubs.items())),)
 
     cache = CORE.data[KEY_ZEPHYR][KEY_BOARD_EDT_CACHE]
     if cache_key in cache:
         return cache[cache_key]
     try:
         edt = _build_edt(
-            board, get_zephyr_base(), shields, snippets, app_overlay, app_overlay_dir
+            board,
+            get_zephyr_base(),
+            shields,
+            snippets,
+            app_overlay,
+            app_overlay_dir,
+            label_stubs,
         )
     except _DtsReadError as err:
         merged = " merged with the application overlay" if app_overlay else ""
@@ -690,6 +708,17 @@ class _DtsReadError(Exception):
 
 
 _DEPRECATED_BOARD_RE: Final = re.compile(r"set\(\s*(\S+)_DEPRECATED\s+(\S+)\s*\)")
+# dtlib's string and label tokens: strings are matched so that their text is
+# skipped
+_DTS_LABEL_RE: Final = re.compile(
+    r'"(?:[^\\"]|\\.)*"|\b([a-zA-Z_][a-zA-Z0-9_]*):', re.ASCII
+)
+
+
+def _dts_labels(dts: str) -> set[str]:
+    """The labels that preprocessed devicetree source defines, on nodes,
+    properties or values."""
+    return {match[1] for match in _DTS_LABEL_RE.finditer(dts) if match[1]}
 
 
 def _undeprecate_board(zephyr_base: Path, board: str) -> str:
@@ -724,10 +753,12 @@ def _build_edt(
     snippets: list[str],
     app_overlay: str = "",
     app_overlay_dir: Path | None = None,
+    label_stubs: Mapping[str, str] | None = None,
 ) -> Any:
     """Parse board's devicetree with its revision/shield overlays, app_overlay's
     source and its snippet overlays, in that order: Zephyr applies app.overlay
-    (DTC_OVERLAY_FILE) before the snippets' EXTRA_DTC_OVERLAY_FILE."""
+    (DTC_OVERLAY_FILE) before the snippets' EXTRA_DTC_OVERLAY_FILE. The
+    label_stubs whose label the preprocessed devicetree lacks are appended."""
     if not zephyr_base.is_dir():
         raise _DtsReadError(f"the Zephyr workspace {zephyr_base} is not installed")
     board = _undeprecate_board(zephyr_base, board)
@@ -823,6 +854,11 @@ def _build_edt(
         )
     finally:
         wrapper_path.unlink(missing_ok=True)
+    if label_stubs:
+        defined = _dts_labels(preprocessed)
+        preprocessed += "".join(
+            f"\n{stub}\n" for label, stub in label_stubs.items() if label not in defined
+        )
 
     with tempfile.NamedTemporaryFile(
         suffix=".dts", mode="w", delete=False, encoding="utf-8"
