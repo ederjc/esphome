@@ -7,12 +7,15 @@ not entries pointing at files that were never built.
 
 from __future__ import annotations
 
+import hashlib
 from importlib import import_module
+import json
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from esphome.components.zephyr.mcuboot import VALIDATED_IMAGES
 from esphome.storage_json import StorageJSON
 
 PLATFORMS = [
@@ -137,20 +140,36 @@ def _zephyr_files(
     platform: str = "nrf",
     framework: str | None = None,
     config: str | None = None,
+    record: dict[str, str] | None = None,
 ) -> list[str]:
     """The files a Zephyr RTOS platform offers for a build holding *built*, and
-    the app's .config if given."""
+    the app's .config if given.
+
+    The build's validation record lists *record* (name: SHA-256), or by default
+    every signed image and factory HEX built, as a build that passed its checks.
+    """
     app_dir = tmp_path / ".west_build" / "zephyr" / "zephyr"
     app_dir.mkdir(parents=True)
     if config is not None:
         (app_dir / ".config").write_text(config)
     for name in built:
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / name).touch()
+        (tmp_path / name).write_text(name)
+    if record is None:
+        record = {
+            path.name: _sha256(path)
+            for path in app_dir.glob("zephyr.*.*")
+            if path.name.startswith(("zephyr.signed.", "zephyr.factory."))
+        }
+    (app_dir / VALIDATED_IMAGES).write_text(json.dumps(record))
     storage = _wizard_storage()
     storage.firmware_bin_path = app_dir / "zephyr.signed.bin"
     storage.framework = framework
     return [entry["file"] for entry in _download_types(platform, storage)]
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 APP = ".west_build/zephyr/zephyr/"
@@ -217,6 +236,61 @@ def test_zephyr_never_offers_the_unsigned_hex_of_an_mcuboot_build(
     tmp_path: Path, built: list[str], config: str | None, expected: list[str]
 ) -> None:
     assert _zephyr_files(tmp_path, *built, config=config) == expected
+
+
+MCUBOOT_IMAGES = [
+    f"{APP}zephyr.hex",
+    f"{APP}zephyr.signed.hex",
+    f"{APP}zephyr.factory.hex",
+    f"{APP}zephyr.signed.bin",
+]
+
+
+def _digest(name: str) -> str:
+    """The SHA-256 of an image _zephyr_files builds."""
+    return hashlib.sha256(f"{APP}{name}".encode()).hexdigest()
+
+
+@pytest.mark.parametrize(
+    ("record", "expected"),
+    [
+        # A build interrupted after signing, before its checks recorded anything
+        ({}, []),
+        # Images changed since the checks, or recorded with another digest
+        (
+            {
+                "zephyr.factory.hex": "0" * 64,
+                "zephyr.signed.hex": _digest("zephyr.signed.hex"),
+                "zephyr.signed.bin": _sha256(Path(__file__)),
+            },
+            ["zephyr.signed.hex"],
+        ),
+        (
+            {
+                "zephyr.factory.hex": _digest("zephyr.factory.hex"),
+                "zephyr.signed.bin": _digest("zephyr.signed.bin"),
+            },
+            ["zephyr.factory.hex", "zephyr.signed.bin"],
+        ),
+    ],
+)
+def test_zephyr_offers_only_validated_mcuboot_images(
+    tmp_path: Path, record: dict[str, str], expected: list[str]
+) -> None:
+    """As flashing and OTA, the downloads of an MCUboot build need the build's
+    validation record to list each image with its current digest."""
+    files = _zephyr_files(
+        tmp_path, *MCUBOOT_IMAGES, config=MCUBOOT_CONFIG, record=record
+    )
+    assert files == expected
+
+
+def test_zephyr_offers_no_mcuboot_images_without_a_record(tmp_path: Path) -> None:
+    _zephyr_files(tmp_path, *MCUBOOT_IMAGES, config=MCUBOOT_CONFIG)
+    (tmp_path / APP / VALIDATED_IMAGES).unlink()
+    storage = _wizard_storage()
+    storage.firmware_bin_path = tmp_path / APP / "zephyr.signed.bin"
+    assert _download_types("nrf", storage) == []
 
 
 @pytest.mark.parametrize(

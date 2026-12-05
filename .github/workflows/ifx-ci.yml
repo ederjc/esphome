@@ -73,6 +73,7 @@ jobs:
           tests=(tests/unit_tests/components/zephyr
                  tests/unit_tests/test_platform_hooks.py
                  tests/unit_tests/test_stacktrace.py
+                 tests/unit_tests/test_download_types.py
                  tests/unit_tests/components/test_bmm350.py
                  tests/component_tests/ble_device_base/test_hub_binding.py)
           if [[ -d tests/unit_tests/components/infineon ]]; then
