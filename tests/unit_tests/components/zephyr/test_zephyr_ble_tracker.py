@@ -76,12 +76,10 @@ def test_cy8c624a_wires_the_bluetooth_controller_only_when_used(
     cy8c624a.to_code({CONF_BOARD: _AI_KIT})
 
     overlay = _overlay()
-    assert ("zephyr,bt-hci = &bt_hci_uart;" in overlay) is bluetooth
+    # The board DTS and Kconfig.defconfig wire the controller; only its patch is added.
+    assert "bt_hci_uart" not in overlay
     assert (_BT_BLOBS in zephyr_data()["blobs"]) is bluetooth
-    if bluetooth:
-        # BT_REG_ON is P3.4 (BSP design.modus, CYBSP_BT_POWER).
-        assert "bt-reg-on-gpios = <&gpio_prt3 4 GPIO_ACTIVE_HIGH>;" in overlay
-        assert _prj_conf()["CONFIG_CYW43439_MURATA_1YN"] == (True, True)
+    assert ("CONFIG_CYW43439_MURATA_1YN" in _prj_conf()) is ("wifi" in components)
     # Wi-Fi keeps its own wiring when Bluetooth joins it.
     assert ("airoc_wifi: airoc-wifi" in overlay) is ("wifi" in components)
 

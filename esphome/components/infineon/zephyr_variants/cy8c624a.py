@@ -155,7 +155,7 @@ VARIANT = ZephyrVariant(
         "wifi": (*range(2 * 8, 2 * 8 + 7), 4 * 8 + 1),
         # pdm0 clock and data on P10.4 and P10.5
         "microphone.zephyr_dmic": (10 * 8 + 4, 10 * 8 + 5),
-        # Bluetooth HCI UART (SCB2) on P3.0-P3.3 and BT_REG_ON P3.4 (_BT_OVERLAY)
+        # Bluetooth HCI UART (SCB2) on P3.0-P3.3 and BT_REG_ON P3.4 (board DTS)
         "zephyr_ble_tracker": tuple(range(3 * 8, 3 * 8 + 5)),
         "zephyr_ble_server": tuple(range(3 * 8, 3 * 8 + 5)),
     },
@@ -344,50 +344,6 @@ _WIFI_OVERLAY = """
 };
 """
 
-# CY8CKIT-062S2-AI BSP (Infineon TARGET_CY8CKIT-062S2-AI, commit 0222555d,
-# config/design.modus): the CYW43439 Bluetooth HCI UART is SCB2 on P3.0 (RX),
-# P3.1 (TX), P3.2 (RTS) and P3.3 (CTS) with flow control, BT_REG_ON on P3.4.
-# The BSP's connectivity_bt personality leaves device/host wake unconnected
-# (P3.5/P4.0 are routed but unused), and hci_uart_infineon.c has no low-power
-# wake handling, so they are not described here. Layout as on Zephyr's
-# same-SoC CY8CPROTO-062-4343W board.
-_BT_OVERLAY = """
-/ {
-  chosen {
-    zephyr,bt-hci = &bt_hci_uart;
-  };
-};
-
-&gpio_prt3 { status = "okay"; };
-
-&p3_0_scb2_uart_rx { input-enable; };
-&p3_1_scb2_uart_tx { drive-push-pull; };
-&p3_2_scb2_uart_rts { drive-push-pull; };
-&p3_3_scb2_uart_cts { input-enable; };
-
-&scb2 {
-  compatible = "infineon,uart";
-  status = "okay";
-  current-speed = <115200>;
-  hw-flow-control;
-  pinctrl-0 = <&p3_1_scb2_uart_tx &p3_0_scb2_uart_rx
-               &p3_2_scb2_uart_rts &p3_3_scb2_uart_cts>;
-  pinctrl-names = "default";
-
-  bt_hci_uart: bt_hci_uart {
-    compatible = "zephyr,bt-hci-uart";
-    status = "okay";
-
-    murata_1yn: murata-1yn {
-      compatible = "infineon,bt-hci-uart";
-      status = "okay";
-      bt-reg-on-gpios = <&gpio_prt3 4 GPIO_ACTIVE_HIGH>;
-      fw-download-speed = <3000000>;
-    };
-  };
-};
-"""
-
 
 def config_schema(config: ConfigType) -> ConfigType:
     config = dict(config)
@@ -533,10 +489,8 @@ def to_code(config: ConfigType) -> None:
             # CYW43439 startup allocations exceed the 15 KB used by the 4343W board.
             zephyr_add_prj_conf_min("HEAP_MEM_POOL_SIZE", 32 * 1024)
         if "zephyr_ble_tracker" in CORE.config or "zephyr_ble_server" in CORE.config:
-            zephyr_add_overlay(_BT_OVERLAY)
-            # Selects the Murata 1YN controller patch in hal_infineon's btstack-integration.
-            zephyr_add_prj_conf("CYW43439", True)
-            zephyr_add_prj_conf("CYW43439_MURATA_1YN", True)
+            # The board DTS wires the HCI UART and its Kconfig.defconfig selects
+            # the Murata 1YN part; only the controller patch must be fetched.
             zephyr_add_blobs(*VARIANT.transport_blobs["ble"])
 
 

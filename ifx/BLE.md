@@ -114,20 +114,20 @@ personality:
 | BT host wake | P4.0 | `CYBSP_BT_HOST_WAKE` | not used |
 
 The BSP leaves both wake pins unconnected in the Bluetooth personality, and
-the Zephyr H4 driver has no low-power wake handling. The overlay therefore
-omits them, as Zephyr's same-SoC `cy8cproto_062_4343w` board does. Wi-Fi keeps
+the Zephyr H4 driver has no low-power wake handling. The board devicetree
+therefore omits them, as Zephyr's same-SoC `cy8cproto_062_4343w` board does. Wi-Fi keeps
 SDIO on P2.0 to P2.5, WL_REG_ON on P2.6 and its host wake on P4.1. The two
 radios use separate power-enable pins.
 
-`esphome/components/infineon/zephyr_variants/cy8c624a.py` adds the devicetree
-overlay only when `zephyr_ble_tracker` or `zephyr_ble_server` is configured. It
-selects the `infineon,uart` SCB2 bus with `zephyr,bt-hci-uart` and
+The `cy8ckit_062s2_ai` board in the Zephyr fork (see below) describes this
+wiring: the `infineon,uart` SCB2 bus with `zephyr,bt-hci-uart` and
 `infineon,bt-hci-uart` children, a 3 Mbaud firmware download and the
-`zephyr,bt-hci` chosen node. It also sets `CONFIG_CYW43439` and
-`CONFIG_CYW43439_MURATA_1YN`, which select the patch in hal_infineon's
-btstack-integration.
+`zephyr,bt-hci` chosen node. Its `Kconfig.defconfig` defaults
+`CONFIG_CYW43439` and `CONFIG_CYW43439_MURATA_1YN` when Bluetooth is enabled,
+which select the patch in hal_infineon's btstack-integration.
 
-It also requests `west blobs fetch hal_infineon` for one file:
+When `zephyr_ble_tracker` or `zephyr_ble_server` is configured,
+`esphome/components/infineon/zephyr_variants/cy8c624a.py` requests `west blobs fetch hal_infineon` for one file:
 `img/bluetooth/firmware/COMPONENT_43439/COMPONENT_MURATA-1YN/bt_firmware.hcd`.
 This is a 4,857-byte controller patch, version 4.1.1 (SHA-256 `d19812c1…`). It is
 listed in
@@ -140,24 +140,23 @@ warning. Check that the build log contains
 
 ### Zephyr board branch
 
-The working fork keeps the BT wiring in the ESPHome overlay, so the scanner
-also works with Zephyr tag `ifx-psoc6-v4.5.0-core.1`. The same board change, for
-eventual upstreaming, is on
+ESPHome adds no Bluetooth devicetree overlay; it relies on the board change on
 [`ederjc/zephyr` `feat/psoc6-cyw43439-bt`](https://github.com/ederjc/zephyr/tree/feat/psoc6-cyw43439-bt)
 (`d50334b0424`, based on `ifx/v4.5.0`). It adds the `uart2`/SCB2 HCI node, the
 `zephyr,bt-hci` chosen node and a `Kconfig.defconfig` that defaults the AIROC
 part and module to `CYW43439` and `CYW43439_MURATA_1YN`.
 
 On that branch, the upstream `samples/bluetooth/observer` sample builds for
-`cy8ckit_062s2_ai` without an overlay and pulls in the Murata 1YN patch. The
-ESPHome overlay applied on top of it merges into the same nodes.
+`cy8ckit_062s2_ai` without an overlay and pulls in the Murata 1YN patch.
 
 That branch is merged into `ifx/v4.5.0`
 ([ederjc/zephyr#5](https://github.com/ederjc/zephyr/pull/5)) and is part of the
-integration tag `ifx-psoc6-v4.5.0-int.1` that the fixtures use; the overlay
-merges into the board's nodes there. Once no supported tag lacks the board
-change, drop `_BT_OVERLAY` and the two Kconfig lines from `cy8c624a.py`. The
-blob request must remain.
+integration tag `ifx-psoc6-v4.5.0-int.1` that the fixtures use. Older tags,
+such as `ifx-psoc6-v4.5.0-core.1`, lack it: with them a Bluetooth build has no
+`zephyr,bt-hci` chosen node and the Zephyr build stops with
+`static assertion failed: "Missing DT chosen property for HCI"`. Use `int.1` or a
+later tag. The blob request stays in ESPHome, because Zephyr does not fetch
+blobs itself.
 
 ## Sizes
 
