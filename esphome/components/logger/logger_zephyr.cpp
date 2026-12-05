@@ -60,6 +60,9 @@ void Logger::cdc_loop_() {
   if (this->uart_dev_ == nullptr) {
     return;
   }
+#if defined(USE_ZEPHYR_VARIANT_FAMILY_INFINEON_PSOC6)
+  this->usb_cdc_output_.loop();
+#endif
   static bool opened = false;
   uint32_t dtr = 0;
   uart_line_ctrl_get(this->uart_dev_, UART_LINE_CTRL_DTR, &dtr);
@@ -132,13 +135,21 @@ void Logger::pre_setup() {
     }
     if (device_is_ready(uart_dev)) {
       this->uart_dev_ = uart_dev;
+#if defined(USE_ZEPHYR_VARIANT_FAMILY_INFINEON_PSOC6) && defined(USE_LOGGER_UART_SELECTION_USB_CDC)
+      if (this->uart_ == UART_SELECTION_USB_CDC && this->usb_cdc_output_.setup(uart_dev) != 0) {
+        this->uart_dev_ = nullptr;
+        this->mark_failed(LOG_STR("USB CDC TX IRQ setup failed"));
+      }
+#endif
 #if defined(USE_LOGGER_WAIT_FOR_CDC) && defined(USE_LOGGER_UART_SELECTION_USB_CDC)
-      uint32_t dtr = 0;
-      int32_t count = (10 * 100);  // wait 10 sec for USB CDC to have early logs
-      while (dtr == 0 && count-- > 0) {
-        uart_line_ctrl_get(this->uart_dev_, UART_LINE_CTRL_DTR, &dtr);
-        delay(10);
-        arch_feed_wdt();
+      if (this->uart_dev_ != nullptr) {
+        uint32_t dtr = 0;
+        int32_t count = (10 * 100);  // wait 10 sec for USB CDC to have early logs
+        while (dtr == 0 && count-- > 0) {
+          uart_line_ctrl_get(this->uart_dev_, UART_LINE_CTRL_DTR, &dtr);
+          delay(10);
+          arch_feed_wdt();
+        }
       }
 #endif
     }
@@ -171,6 +182,12 @@ void HOT Logger::write_msg_(const char *msg, uint16_t len) {
   if (this->uart_dev_ == nullptr) {
     return;
   }
+#if defined(USE_ZEPHYR_VARIANT_FAMILY_INFINEON_PSOC6) && defined(USE_LOGGER_UART_SELECTION_USB_CDC)
+  if (this->uart_ == UART_SELECTION_USB_CDC) {
+    this->usb_cdc_output_.write(msg, len);
+    return;
+  }
+#endif
   for (uint16_t i = 0; i < len; ++i) {
     uart_poll_out(this->uart_dev_, msg[i]);
   }

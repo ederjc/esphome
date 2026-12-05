@@ -19,6 +19,7 @@
 #include "task_log_buffer_esp32.h"
 #include "task_log_buffer_libretiny.h"
 #include "task_log_buffer_zephyr.h"
+#include "logger_zephyr_usb_cdc.h"
 
 #ifdef USE_ARDUINO
 #if defined(USE_ESP8266)
@@ -396,6 +397,9 @@ class Logger final : public Component {
   void dump_bootloader_();
 #endif
   const device *uart_dev_{nullptr};
+#if defined(USE_ZEPHYR_VARIANT_FAMILY_INFINEON_PSOC6) && defined(USE_LOGGER_UART_SELECTION_USB_CDC)
+  UsbCdcLogOutput usb_cdc_output_;
+#endif
 #endif
 #if defined(USE_ESP32) || defined(USE_LIBRETINY) || defined(USE_ZEPHYR)
   void *main_task_{nullptr};  // Main thread/task for fast path comparison

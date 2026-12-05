@@ -1,0 +1,33 @@
+infineon:
+  variant: CY8C624A
+  board: cy8ckit_062s2_ai
+  framework:
+    source:
+      type: git
+      url: https://github.com/ederjc/zephyr.git
+      ref: ifx-psoc6-v4.5.0-int.2
+
+logger:
+  hardware_uart: USB_CDC
+  wait_for_cdc: true
+  level: INFO
+
+esphome:
+  name: psoc6-usb-cdc
+  on_boot:
+    then:
+      - delay: 1s
+      - logger.log:
+          level: INFO
+          format: "PSoC 6 USB CDC boot"
+      - logger.log:
+          level: INFO
+          format: "USB CDC long-line: 0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789 END"
+
+interval:
+  - interval: 2s
+    then:
+      - logger.log:
+          level: INFO
+          format: "PSoC 6 USB CDC heartbeat"
+

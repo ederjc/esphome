@@ -22,6 +22,8 @@ jobs:
     timeout-minutes: 45
     env:
       INFINEON_SMOKE_CONFIG: tests/components/infineon/test.zephyr.yaml
+      INFINEON_USB_CDC_CONFIG: tests/components/infineon/test-usb-cdc.zephyr.yaml
+      INFINEON_USB_ECHO_CONFIG: tests/components/infineon/test-usb-cdc-echo.zephyr.yaml
       BMM350_SMOKE_CONFIG: ifx/fixtures/bmm350.yaml
       ESPHOME_ZEPHYR_PREFIX: ${{ github.workspace }}/.cache/ifx-zephyr
     steps:
@@ -33,10 +35,10 @@ jobs:
         id: smoke
         shell: bash
         run: |
-          if [[ -f "$INFINEON_SMOKE_CONFIG" ]]; then
+          if [[ -f "$INFINEON_SMOKE_CONFIG" && -f "$INFINEON_USB_CDC_CONFIG" ]]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           elif [[ -f esphome/components/infineon/__init__.py ]]; then
-            echo "::error::Missing required Infineon compile fixture: $INFINEON_SMOKE_CONFIG"
+            echo "::error::Missing required Infineon compile fixture: $INFINEON_SMOKE_CONFIG or $INFINEON_USB_CDC_CONFIG"
             exit 1
           else
             echo "::notice::Skipping compile until the Infineon platform and its fixture land."
@@ -66,11 +68,15 @@ jobs:
           yamllint "$BMM350_SMOKE_CONFIG"
           if [[ -f "$INFINEON_SMOKE_CONFIG" ]]; then
             yamllint "$INFINEON_SMOKE_CONFIG"
+            yamllint "$INFINEON_USB_CDC_CONFIG"
           fi
       - name: Run Zephyr and platform unit tests
         shell: bash
         run: |
           tests=(tests/unit_tests/components/zephyr
+                 tests/unit_tests/components/test_logger.py
+                 tests/unit_tests/components/test_logger_usb_cdc_tx.py
+                 tests/unit_tests/test_ifx_usb_hil.py
                  tests/unit_tests/test_platform_hooks.py
                  tests/unit_tests/test_stacktrace.py
                  tests/unit_tests/test_download_types.py
@@ -105,7 +111,8 @@ jobs:
             ifx-zephyr-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{
             hashFiles('esphome/components/zephyr/*.py', 'esphome/components/zephyr/requirements.txt',
                       'esphome/components/infineon/zephyr_variants/**',
-                      env.INFINEON_SMOKE_CONFIG, env.BMM350_SMOKE_CONFIG) }}
+                      env.INFINEON_SMOKE_CONFIG, env.INFINEON_USB_CDC_CONFIG,
+                      env.BMM350_SMOKE_CONFIG) }}
       - name: Install Zephyr host tools
         if: steps.smoke.outputs.enabled == 'true'
         run: |
@@ -123,6 +130,15 @@ jobs:
       - name: Compile Infineon firmware
         if: steps.smoke.outputs.enabled == 'true'
         run: python -m esphome compile "$INFINEON_SMOKE_CONFIG"
+      - name: Compile PSoC 6 USB CDC logger fixture
+        if: steps.smoke.outputs.enabled == 'true'
+        run: |
+          yamllint "$INFINEON_USB_CDC_CONFIG"
+          yamllint "$INFINEON_USB_ECHO_CONFIG"
+          yamllint ifx/usb-cdc-lifecycle.yaml
+          python -m esphome compile "$INFINEON_USB_CDC_CONFIG"
+          python -m esphome compile "$INFINEON_USB_ECHO_CONFIG"
+          python -m esphome compile ifx/usb-cdc-lifecycle.yaml
       - name: Compile onboard DPS368 fixture
         if: steps.smoke.outputs.enabled == 'true'
         run: |

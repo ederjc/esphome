@@ -1320,8 +1320,11 @@ def _zephyr_toolchain_cdc_acm_add_ports() -> None:
     zephyr_add_prj_conf("USBD_CDC_ACM_CLASS", True)
     # The serial number string descriptor is read from the chip ID
     zephyr_add_prj_conf("HWINFO", True)
-    # prevent logging when buffer is full
-    zephyr_add_prj_conf("USBD_CDC_ACM_LOG_LEVEL_WRN", True)
+    # An IRQ-owned logger disables CDC logging to avoid recursive TX messages.
+    if not zephyr_data()[KEY_PRJ_CONF][""].get(
+        "CONFIG_USBD_CDC_ACM_LOG_LEVEL_OFF", (False, False)
+    )[0]:
+        zephyr_add_prj_conf("USBD_CDC_ACM_LOG_LEVEL_WRN", True)
     # usb_device.cpp starts the device with every port, the board's own included
     zephyr_add_prj_conf("CDC_ACM_SERIAL_INITIALIZE_AT_BOOT", False)
     nodes = "".join(
