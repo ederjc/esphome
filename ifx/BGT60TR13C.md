@@ -405,7 +405,7 @@ Linux HIL bench (octoprobe, A1 kit, Infineon public 1-RX settings kept private):
   after the reset. Tracked in
   [#38](https://github.com/ederjc/esphome/issues/38).
 - Physical target range and real-target sensitivity remain unverified
-  ([#13](https://github.com/ederjc/esphome/issues/13)).
+  ([#54](https://github.com/ederjc/esphome/issues/54)).
 
 ## Unattended verification without moving hardware
 
@@ -432,8 +432,9 @@ zero discards/errors and no observed reset; see [#38](https://github.com/ederjc/
 This improves power-path confidence but does not prove the electrical root cause.
 
 Neither test can certify physical range accuracy, target sensitivity or human
-presence. Those claims remain open in #13. For optional physical qualification,
-keep the approved profile unchanged and measure two target distances in the
+presence. Those claims remain open in [#54](https://github.com/ederjc/esphome/issues/54).
+For physical qualification, keep the approved profile unchanged and measure
+two target distances in the
 1–6 m window, at least two bins apart (for example 2 m and 4 m). At each distance,
 perform three movement trials and require an estimate within one nominal bin
 with motion presence on. Then stop/leave: verify clearing after five seconds
