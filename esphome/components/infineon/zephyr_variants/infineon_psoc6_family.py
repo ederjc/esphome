@@ -8,6 +8,10 @@ from esphome.components.zephyr import (
     zephyr_variant,
 )
 from esphome.components.zephyr.const import KEY_BOARD
+from esphome.components.zephyr.dts_lookup import (
+    get_i2c_controller_labels,
+    get_spi_controller_labels,
+)
 import esphome.config_validation as cv
 from esphome.core import CORE, EsphomeError
 from esphome.types import ConfigType
@@ -56,6 +60,32 @@ def _uart_labels_in_use() -> set[str]:
     return labels
 
 
+def _entries(domain: str) -> list[ConfigType]:
+    conf = CORE.config.get(domain) or []
+    return conf if isinstance(conf, list) else [conf]
+
+
+def _controller_labels_in_use() -> set[str]:
+    """Devicetree labels of the UART, I2C and SPI controllers that ESPHome
+    enables: their board pinctrl pins stay with them. The bus labels resolve as
+    in i2c and spi to_code (an explicit label, else the first controller)."""
+    labels = _uart_labels_in_use()
+    board = zephyr_data()[KEY_BOARD]
+    for entry in _entries("i2c"):
+        if label := entry.get("dts_node_override"):
+            labels.add(label)
+        elif defaults := get_i2c_controller_labels(board):
+            labels.add(defaults[0])
+    for entry in _entries("spi"):
+        if entry.get("interface_index") is None:
+            continue  # software SPI
+        if (interface := entry.get("interface")) not in (None, "hardware", "any"):
+            labels.add(interface)
+        elif defaults := get_spi_controller_labels(board):
+            labels.add(defaults[0])
+    return labels
+
+
 def _component_configured(key: str) -> bool:
     """Whether the "domain" or "domain.platform" component_pins key is configured."""
     domain, _, platform = key.partition(".")
@@ -73,9 +103,10 @@ def _component_configured(key: str) -> bool:
 def release_board_pin(pin_num: int, user: str) -> list[str]:
     """Return the enabled board nodes whose pinctrl claims pin_num, so that user
     (e.g. "ADC") can disable them and take the pin. On cy8ckit_062s2_ai, SCB1's
-    UART owns P10.0 and P10.1. A UART that logger or uart uses, or a configured
-    component that owns the pin (component_pins, e.g. Wi-Fi or the PDM
-    microphone), is an error instead: it would drive the pin."""
+    UART owns P10.0 and P10.1. A UART, I2C or SPI controller that ESPHome uses
+    (logger, uart, i2c, spi), or a configured component that owns the pin
+    (component_pins, e.g. Wi-Fi or the PDM microphone), is an error instead: it
+    would drive the pin."""
     port, pin = divmod(pin_num, zephyr_variant().gpio_port_width)
     for key, owned in zephyr_variant().component_pins.items():
         if pin_num in owned and _component_configured(key):
@@ -84,7 +115,7 @@ def release_board_pin(pin_num: int, user: str) -> list[str]:
                 f"choose another {user} pin"
             )
     labels: list[str] = []
-    in_use = _uart_labels_in_use()
+    in_use = _controller_labels_in_use()
     for node_labels, pinmux in get_enabled_pinmux_users(zephyr_data()[KEY_BOARD]):
         # DT_CAT1_PINMUX(port, pin, hsiom): port in bits 7:0, pin in bits 15:8.
         if (pinmux & 0xFF, (pinmux >> 8) & 0xFF) != (port, pin):
@@ -92,7 +123,7 @@ def release_board_pin(pin_num: int, user: str) -> list[str]:
         if conflict := in_use.intersection(node_labels):
             raise EsphomeError(
                 f"{user} pin P{port}.{pin} is also used by '{min(conflict)}'; "
-                f"choose another {user} pin or UART"
+                f"choose another {user} pin"
             )
         if node_labels[0] not in labels:
             labels.append(node_labels[0])

@@ -38,6 +38,7 @@ P10_4 = 10 * 8 + 4
 P10_5 = 10 * 8 + 5
 P6_0 = 6 * 8 + 0
 P2_5 = 2 * 8 + 5
+P0_2 = 0 * 8 + 2
 DIVIDERS = list(VARIANT.pwm_clock_dividers)
 
 
@@ -266,6 +267,33 @@ def test_wifi_pins_are_rejected_when_wifi_is_configured(kit: SimpleNamespace) ->
     CORE.config["wifi"] = {"ssid": "x"}
     with pytest.raises(EsphomeError, match="P2.5 is used by 'wifi'"):
         _psoc6_claim_pin("pwm0_0", P2_5)
+
+
+@pytest.mark.parametrize("i2c", [{}, {"dts_node_override": "scb0"}])
+def test_pins_of_the_configured_i2c_bus_are_rejected(
+    kit: SimpleNamespace, i2c: dict
+) -> None:
+    """i2c enables SCB0 with its board pinctrl on P0.2/P0.3, so PWM must not
+    disable it or drive P0.2."""
+    _allocate(P0_2)
+    assert _psoc6_claim_pin("pwm0_1", P0_2) is False
+    assert '&scb0 { status = "disabled"; };' in zephyr_data()[KEY_OVERLAY][""]
+    CORE.config["i2c"] = [i2c]
+    with pytest.raises(EsphomeError, match="P0.2 is also used by 'scb0'"):
+        _psoc6_claim_pin("pwm0_1", P0_2)
+
+
+def test_software_spi_does_not_reserve_a_controller(kit: SimpleNamespace) -> None:
+    CORE.config["spi"] = [{"interface": "software", "interface_index": None}]
+    _allocate(P0_2)
+    assert _psoc6_claim_pin("pwm0_1", P0_2) is False
+
+
+def test_pins_of_the_configured_spi_bus_are_rejected(kit: SimpleNamespace) -> None:
+    CORE.config["spi"] = [{"interface": "scb0", "interface_index": 0}]
+    _allocate(P0_2)
+    with pytest.raises(EsphomeError, match="P0.2 is also used by 'scb0'"):
+        _psoc6_claim_pin("pwm0_1", P0_2)
 
 
 @pytest.fixture
