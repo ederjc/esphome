@@ -98,7 +98,8 @@ image it wrote (`zephyr.signed*.bin` and `.hex`, including confirmed images)
 and of the factory HEX in `esphome-validated.json` next to the app. Before
 recording, it reads every one of those HEX files: a signed HEX may only
 write into slot 0 and the factory HEX only into MCUboot's partition and
-slot 0, at the addresses the app's devicetree gives them. A HEX that writes
+slot 0, at the addresses the app's devicetree gives them. A partition an
+overlay puts between MCUboot and slot 0 is outside both. A HEX that writes
 anywhere else, or that cannot be read, fails the build like any other check.
 
 - Every `west flash` runner ESPHome starts refuses an MCUboot build unless the
