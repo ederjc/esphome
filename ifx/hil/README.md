@@ -115,7 +115,7 @@ No person, moving target or external stimulus is needed:
 | Test | Input | Pass criteria | Does not prove |
 | --- | --- | --- | --- |
 | `test_radar_synthetic` | Committed `ifx/fixtures/radar-selftest.yaml`; synthetic 12-bit ADC frames | Three trials each at bins corresponding to 2.06457 m and 4.12914 m, static-clutter rejection, actual presence/distance publications, timer renewal, expiry at 5–6 s, and no reassertion during 30 s of static frames | RF propagation, calibrated range, detection of people |
-| `test_radar_live` | Explicitly approved private YAML | 30 minutes of sequential 2,048-sample frames, verified register readback, IRQ activity, steady-state 0.85–1.15 Hz, zero discards/errors/reboots | Known-distance accuracy or target sensitivity |
+| `test_radar_live` | Explicitly approved private YAML | 30 minutes of sequential 2,048-sample frames, verified register readback, IRQ activity, steady-state 0.85–1.15 Hz, frames fresh within five seconds of the deadline, no inter-frame silence over five seconds, zero discards/errors/reboots | Known-distance accuracy or target sensitivity |
 
 The synthetic fixture compiles production radar code but creates no hardware
 radar instance or SPI bus. Its test-only subclass bypasses hardware setup and
@@ -130,6 +130,10 @@ The existing private bench fixture meets these requirements. Keep licensed
 register tables and any raw logs private. **Never flash the public acquisition
 compile fixture's placeholder register table.** Without `--radar-live-config`,
 the live test skips before acquiring hardware.
+
+Host-monotonic frame arrival times qualify continued acquisition, not merely
+the number of frames accumulated earlier. A healthy prefix followed by silence
+fails even if its final counters and reported frame rate look healthy.
 
 Unexpected live-scene motion is reported, not a test failure: software cannot
 guarantee an empty room. `radar_bench` presence and range-motion publications

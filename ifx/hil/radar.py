@@ -12,6 +12,7 @@ CHECK = re.compile(
 PUB = re.compile(r"PUB t_ms=(\d+) entity=(presence|distance) value=(\S+)")
 EXPIRE = re.compile(r"EXPIRE trial=(\d+) elapsed_ms=(\d+)")
 COMPLETE = re.compile(r"COMPLETE trials=6 quiet_ms=(\d+)")
+LIVE_FRAME = re.compile(r"Frame #(\d+) src=(irq|pin|poll) samples=(\d+)")
 
 
 def validate_synthetic(lines: list[str]) -> dict:
@@ -107,7 +108,7 @@ def validate_synthetic(lines: list[str]) -> dict:
     }
 
 
-def validate_live(lines: list[str], seconds: float) -> dict:
+def validate_live(lines: list[str], seconds: float, frame_times: list[float]) -> dict:
     configured = [
         match
         for line in lines
@@ -128,16 +129,20 @@ def validate_live(lines: list[str], seconds: float) -> dict:
         or "Frame restart failed:" in line
         for line in lines
     ), "acquisition reported faults"
-    frames = [
-        match
-        for line in lines
-        if (match := re.search(r"Frame #(\d+) src=(irq|pin|poll) samples=(\d+)", line))
-    ]
+    frames = [match for line in lines if (match := LIVE_FRAME.search(line))]
     assert len(frames) >= seconds * 0.9, "too few live frames"
     assert [int(frame[1]) for frame in frames] == list(range(1, len(frames) + 1)), (
         "nonsequential frames"
     )
     assert all(int(frame[3]) == 2048 for frame in frames), "wrong frame sample count"
+    assert len(frame_times) == len(frames), "missing live arrival times"
+    assert all(math.isfinite(t) and 0 <= t <= seconds + 1 for t in frame_times)
+    assert frame_times[-1] >= seconds - 5, "no fresh frame near capture deadline"
+    gaps = [frame_times[0]]
+    gaps.extend(b - a for a, b in zip(frame_times, frame_times[1:], strict=False))
+    assert all(0 <= gap <= 5 for gap in gaps), (
+        "live acquisition silence exceeded five seconds"
+    )
     summaries = [
         match
         for line in lines
@@ -176,6 +181,8 @@ def validate_live(lines: list[str], seconds: float) -> dict:
         "category": "live_acquisition",
         "seconds": seconds,
         "frames": len(frames),
+        "last_frame_s": frame_times[-1],
+        "max_frame_gap_s": max(gaps),
         "geometry": {"samples_per_chirp": 128, "chirps": 16, "rx": 1},
         "steady_state_rate_hz": {"min": min(rates), "max": max(rates)},
         "irq_events": int(summaries[-1][4]),

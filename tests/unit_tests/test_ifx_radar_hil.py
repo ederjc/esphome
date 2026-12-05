@@ -98,10 +98,21 @@ def live_transcript():
 
 
 def test_scene_motion_does_not_fail_live_acquisition():
-    result = validate_live(live_transcript(), 1800)
+    result = validate_live(live_transcript(), 1800, list(range(1, 1801)))
     assert result["frames"] == 1800
     assert result["presence_on_reports"] == 1
     assert result["physical_range_tested"] is False
+
+
+def test_healthy_prefix_followed_by_three_minutes_of_silence_fails():
+    lines = [
+        line
+        for line in live_transcript()
+        if not line.startswith("Frame #") or int(line.split("#")[1].split()[0]) <= 1620
+    ]
+    lines = [line.replace("1800", "1620") for line in lines]
+    with pytest.raises(AssertionError, match="fresh"):
+        validate_live(lines, 1800, list(range(1, 1621)))
 
 
 @pytest.mark.parametrize(
@@ -118,4 +129,8 @@ def test_scene_motion_does_not_fail_live_acquisition():
 )
 def test_live_faults_fail_even_if_scene_data_is_present(before, after):
     with pytest.raises(AssertionError):
-        validate_live([line.replace(before, after) for line in live_transcript()], 1800)
+        validate_live(
+            [line.replace(before, after) for line in live_transcript()],
+            1800,
+            list(range(1, 1801)),
+        )
