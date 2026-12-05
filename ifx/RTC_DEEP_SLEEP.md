@@ -75,6 +75,15 @@ generation and report a missing real-time clock. Every `deep_sleep` also needs
 the Hibernate power-off from these commits. Move the default to a tag that
 contains them before users depend on it.
 
+The MCUboot OTA tag `ifx-psoc6-v4.5.0-ota.2` (see [OTA](OTA.md)) is on a
+separate line and does not contain these commits, nor does this branch contain
+the OTA commits. They merge without conflicts, but no tag contains both yet, so
+no fixture combines `deep_sleep` with `bootloader: mcuboot`. With MCUboot, a
+Hibernate wake is a reset that MCUboot boots. `safe_mode` confirms the running
+image at the orderly shutdown before Hibernate (`boot_is_good_on_shutdown`,
+default on), and without `safe_mode` the image confirms itself at boot. This
+combination has not been built or run on hardware.
+
 ## RTC time: `zephyr_rtc`
 
 ```yaml
