@@ -47,12 +47,13 @@ void ZephyrRTC::read_time() {
     ESP_LOGE(TAG, "Reading the RTC failed: %d", err);
     return;
   }
-  const time_t epoch = timeutil_timegm(rtc_time_to_tm(&rtc_time));
-  if (!ESPTime::from_epoch_utc(epoch).is_valid()) {
+  uint32_t timestamp = 0;
+  if (!epoch_to_timestamp(timeutil_timegm(rtc_time_to_tm(&rtc_time)), timestamp) ||
+      !ESPTime::from_epoch_utc(timestamp).is_valid()) {
     ESP_LOGE(TAG, "Invalid RTC time, not syncing to system clock");
     return;
   }
-  this->synchronize_epoch_(static_cast<uint32_t>(epoch));
+  this->synchronize_epoch_(timestamp);
 }
 
 void ZephyrRTC::write_time() {
