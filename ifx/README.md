@@ -14,6 +14,10 @@ Zephyr backend and mainline Zephyr (4.5.0 or later). The YAML platform is
 - See [MCUboot and native OTA](OTA.md) for the flash layout, signing key,
   factory HEX and image confirmation.
 
+- See [RTC, deep sleep and USB](RTC_DEEP_SLEEP.md) for the `zephyr_rtc` time
+  platform, Hibernate `deep_sleep`, the USB CDC-ACM gap and the console-only
+  hardware test procedure.
+
 - See the [bounded stereo PDM implementation](zephyr-pdm-v1/README.md) for the
   separate Zephyr PDMv1 patch, credential-free fixture and remaining bench gate.
 - See [BLE scanning](BLE.md) for the Zephyr BLE tracker, CYW43439 Bluetooth

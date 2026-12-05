@@ -36,6 +36,7 @@ from .const import (
     BOOTLOADER_MCUBOOT,
     CONF_BOOTLOADER,
     CONF_NINJA_VERSION,
+    CONF_OVERLAYS,
     CONF_SINGLE_SLOT,
     CONF_SNIPPETS,
     CONF_WEST_VERSION,
@@ -360,6 +361,14 @@ class ZephyrVariant:
     # The SoC selects HAS_POWEROFF, which deep_sleep's sys_poweroff() needs.
     # FAMILY_DEFAULT takes the family module's HAS_POWEROFF.
     has_poweroff: bool = FAMILY_DEFAULT
+    # Devicetree compatible of the RTC whose alarm wakes the chip from sys_poweroff()
+    # when its node has the wakeup-source property, so deep_sleep powers off for a
+    # sleep_duration as well instead of waiting in RAM; None = no such RTC.
+    # FAMILY_DEFAULT takes the family module's POWEROFF_RTC_COMPATIBLE.
+    poweroff_rtc_compatible: str | None = FAMILY_DEFAULT
+    # GPIO numbers that can wake the chip from sys_poweroff(); None = not checked.
+    # FAMILY_DEFAULT takes the family module's POWEROFF_WAKEUP_PINS.
+    poweroff_wakeup_pins: tuple[int, ...] | None = FAMILY_DEFAULT
 
     @property
     def manifests(self) -> tuple[ZephyrManifest, ...]:
@@ -563,6 +572,10 @@ def set_variant_core_data(
     zephyr_data()[KEY_MODULE_REQUESTS] = {}
     zephyr_data()[KEY_MODULE_OVERRIDES] = {}
     zephyr_data()["rtt_channels"] = {}
+    zephyr_data()["rtc_label"] = None
+    zephyr_data()["user_app_overlay"] = bool(
+        framework.get(CONF_OVERLAYS, {}).get("app")
+    )
     if prj_conf is not None:
         zephyr_data()[KEY_PRJ_CONF] = prj_conf
     if sysbuild_conf is not None:
