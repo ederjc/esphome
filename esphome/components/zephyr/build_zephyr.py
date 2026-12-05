@@ -429,6 +429,12 @@ def check_bootloader_built(build_dir: Path) -> None:
         )
 
 
+def _check_flashable(build_dir: Path) -> None:
+    from .mcuboot import check_signed_images_validated  # noqa: PLC0415
+
+    check_signed_images_validated(build_dir)
+
+
 def run_west_flash(
     python_executable: Path,
     framework_path: Path,
@@ -448,6 +454,7 @@ def run_west_flash(
     `runner`, when given (framework: advanced: runner:), overrides Zephyr's own
     esp32-family default runner.
     """
+    _check_flashable(build_dir)
     west_cmd = [
         str(python_executable),
         "-m",
@@ -494,6 +501,7 @@ def run_west_flash_generic(
     `runner`, when given (framework: advanced: runner:), overrides the board's
     default flash-runner (runners.yaml's `flash-runner:`).
     """
+    _check_flashable(build_dir)
     west_cmd = [
         str(python_executable),
         "-m",
@@ -532,6 +540,7 @@ def run_west_flash_pyocd(
     `dev_id`, when given, is forwarded as `-i/--dev-id` -- see
     `run_west_flash_generic` above.
     """
+    _check_flashable(build_dir)
     west_cmd = [
         str(python_executable),
         "-m",

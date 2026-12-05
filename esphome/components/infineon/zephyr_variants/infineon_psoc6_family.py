@@ -17,6 +17,7 @@ from esphome.components.zephyr.dts_lookup import (
     get_i2c_controller_labels,
     get_spi_controller_labels,
 )
+from esphome.components.zephyr.variants import mcuboot_or_none
 import esphome.config_validation as cv
 from esphome.core import CORE, EsphomeError
 from esphome.types import ConfigType
@@ -42,7 +43,7 @@ def ble_check_board(board: str) -> None:
 
 
 def bootloader(advanced: ConfigType) -> str:
-    return ""
+    return mcuboot_or_none(advanced)
 
 
 def to_code(config: ConfigType) -> None:

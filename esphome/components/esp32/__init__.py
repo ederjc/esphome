@@ -782,7 +782,7 @@ def get_download_types(storage_json):
         return [
             entry
             for entry in zephyr.get_download_types(storage_json)
-            if entry["file"] != "zephyr.hex"
+            if not entry["file"].endswith(".hex")
         ]
     # No recorded firmware path means nothing was built; no downloads.
     if storage_json.firmware_bin_path is None:

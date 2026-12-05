@@ -163,6 +163,18 @@ jobs:
         run: python -m esphome compile ifx/sound-level-ci.yaml
       - name: Compile the BGT60TR13C acquisition (placeholder register list)
         run: python -m esphome compile tests/components/infineon_bgt60tr13c/test-acquisition.zephyr.yaml
+      - name: Compile the PSoC 6 MCUboot OTA fixture
+        if: steps.smoke.outputs.enabled == 'true'
+        shell: bash
+        run: |
+          ref='refs/tags/ifx-psoc6-v4.5.0-ota.2^{}'
+          resolved=$(git ls-remote --exit-code https://github.com/ederjc/zephyr.git "$ref")
+          if [[ "$resolved" != "ea8f4d12b80a9b0b72713347df028791af2db4fd"$'\t'"$ref" ]]; then
+            echo "::error::The OTA Zephyr tag no longer points to the reviewed commit."
+            exit 1
+          fi
+          yamllint ifx/ota-ci.yaml
+          python -m esphome compile ifx/ota-ci.yaml
       - name: Save managed Zephyr workspace and SDK
         if: steps.smoke.outputs.enabled == 'true' && steps.zephyr-cache.outputs.cache-hit != 'true' && github.event_name == 'push'
         uses: actions/cache/save@v6.1.0

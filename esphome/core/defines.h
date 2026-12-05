@@ -951,6 +951,8 @@
 #define USE_LOGGER_CONSOLE
 #define LOGGER_CONSOLE_NAME "RAM"
 #define USE_OTA_ROLLBACK
+// Emitted by zephyr/__init__.py when the build has an MCUboot that can revert images.
+#define USE_ZEPHYR_MCUBOOT
 // All USE_ZEPHYR variants default to BSD sockets.
 #define USE_SOCKET_IMPL_BSD_SOCKETS
 // Emitted by zephyr_ble_tracker/__init__.py.

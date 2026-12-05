@@ -1,12 +1,32 @@
+import logging
+from pathlib import Path
+
 import esphome.codegen as cg
 from esphome.components.zephyr import (
+    HexValue,
     zephyr_add_blobs,
     zephyr_add_overlay,
     zephyr_add_prj_conf,
     zephyr_add_prj_conf_min,
+    zephyr_add_sysbuild_conf,
+    zephyr_data,
     zephyr_setup_preferences,
 )
-from esphome.components.zephyr.const import CONF_RUNNER
+from esphome.components.zephyr.const import (
+    ADVANCED_SCHEMA,
+    BOOTLOADER_MCUBOOT,
+    BOOTLOADER_SCHEMA,
+    CONF_BOOTLOADER,
+    CONF_KCONFIG_OPTIONS,
+    CONF_RUNNER,
+    KEY_BOOTLOADER,
+)
+from esphome.components.zephyr.mcuboot import (
+    imgtool_key_options,
+    imgtool_options,
+    verify_signed_images,
+    write_factory_hex,
+)
 from esphome.components.zephyr.partitions import BootLayout
 from esphome.components.zephyr.variants import (
     ZEPHYR_MAINLINE,
@@ -22,10 +42,11 @@ from esphome.const import (
     CONF_FRAMEWORK,
     CONF_SOURCE,
     CONF_WIFI,
+    PLATFORM_INFINEON,
     ThreadModel,
     Toolchain,
 )
-from esphome.core import CORE
+from esphome.core import CORE, EsphomeError
 from esphome.types import ConfigType
 
 from . import infineon_psoc6_family
@@ -71,6 +92,37 @@ _PWM_PIN_ROUTES = {
     for pin, (cnt0, cnt1) in enumerate(lines)
 }
 
+_LOGGER = logging.getLogger(__name__)
+
+CONF_SIGNING_KEY = "signing_key"
+CONF_INSECURE_DEVELOPMENT_KEY = "insecure_development_key"
+
+_ADVANCED_SCHEMA: cv.Schema = ADVANCED_SCHEMA.extend(BOOTLOADER_SCHEMA).extend(
+    {
+        # ECDSA P-256 PEM key that signs the app and whose public half MCUboot embeds
+        cv.Optional(CONF_SIGNING_KEY): cv.file_,
+        cv.Optional(CONF_INSECURE_DEVELOPMENT_KEY, default=False): cv.boolean,
+    }
+)
+
+# Kconfig symbols that would name the key behind the signing_key option's back
+_KEY_FILE_KCONFIG = frozenset(
+    {
+        "SB_CONFIG_BOOT_SIGNATURE_KEY_FILE",
+        "BOOT_SIGNATURE_KEY_FILE",
+        "MCUBOOT_SIGNATURE_KEY_FILE",
+    }
+)
+
+# The image .config files that record the key each build step used, relative to
+# .west_build: sysbuild's own, MCUboot's (which embeds the public key) and the
+# app's (which imgtool signs with).
+_KEY_FILE_CONFIGS = (
+    ("zephyr/.config", "SB_CONFIG_BOOT_SIGNATURE_KEY_FILE"),
+    ("mcuboot/zephyr/.config", "CONFIG_BOOT_SIGNATURE_KEY_FILE"),
+    ("zephyr/zephyr/.config", "CONFIG_MCUBOOT_SIGNATURE_KEY_FILE"),
+)
+
 VARIANT = ZephyrVariant(
     name="CY8C624A",
     family_module=infineon_psoc6_family,
@@ -84,6 +136,8 @@ VARIANT = ZephyrVariant(
         ".blobs_psoc6_02_cm0p_sleep_ready",
     ),
     boot=BootLayout(0),
+    # Rows are 512 bytes, so MCUboot needs logical sectors, which only offset supports.
+    swap_methods=frozenset({"offset"}),
     gpio_port_width=8,
     gpio_node_prefix="gpio_prt",
     uart_node_labels={"UART0": "scb5", "UART1": "scb1"},
@@ -126,44 +180,82 @@ VARIANT = ZephyrVariant(
     },
 )
 
+_FLASH_PARTITIONS = """
+&{{/flash-controller@40240000}} {{
+  ranges;
+}};
+
+&flash0 {{
+  #address-cells = <1>;
+  #size-cells = <1>;
+  ranges = <0x0 0x10000000 0x200000>;
+
+  partitions {{
+    #address-cells = <1>;
+    #size-cells = <1>;
+    ranges;
+{partitions}
+    storage_partition: partition@1f0000 {{
+      compatible = "zephyr,mapped-partition";
+      label = "storage";
+      reg = <0x1f0000 0x010000>;
+    }};
+  }};
+}};
+"""
+
 # The CM0+ companion image is linked at the start of the application partition.
 # Leave eight 8 KiB sectors at the end of internal flash for Zephyr settings/ZMS.
-_CORE_FLASH_OVERLAY = """
+_CORE_FLASH_OVERLAY = _FLASH_PARTITIONS.format(
+    partitions="""
+    slot0_partition: partition@0 {
+      compatible = "zephyr,mapped-partition";
+      label = "image-0";
+      reg = <0x000000 0x1f0000>;
+    };
+"""
+)
+
+# MCUboot carries the CM0+ image at 0x0 and is started at 0x2000 by it. Slot 1 is
+# one 16 KiB logical sector larger than slot 0 for swap-using-offset; the gap
+# after it keeps storage at the same address as without MCUboot.
+_MCUBOOT_FLASH_OVERLAY = _FLASH_PARTITIONS.format(
+    partitions="""
+    boot_partition: partition@0 {
+      compatible = "zephyr,mapped-partition";
+      label = "mcuboot";
+      reg = <0x000000 0x020000>;
+    };
+
+    slot0_partition: partition@20000 {
+      compatible = "zephyr,mapped-partition";
+      label = "image-0";
+      reg = <0x020000 0x0e4000>;
+    };
+
+    slot1_partition: partition@104000 {
+      compatible = "zephyr,mapped-partition";
+      label = "image-1";
+      reg = <0x104000 0x0e8000>;
+    };
+"""
+)
+
+_APP_CHOSEN_OVERLAY = """
 / {
   chosen {
     zephyr,code-partition = &slot0_partition;
     zephyr,settings-partition = &storage_partition;
   };
 };
-
-&{/flash-controller@40240000} {
-  ranges;
-};
-
-&flash0 {
-  #address-cells = <1>;
-  #size-cells = <1>;
-  ranges = <0x0 0x10000000 0x200000>;
-
-  partitions {
-    #address-cells = <1>;
-    #size-cells = <1>;
-    ranges;
-
-    slot0_partition: partition@0 {
-      compatible = "zephyr,mapped-partition";
-      label = "image-0";
-      reg = <0x000000 0x1f0000>;
-    };
-
-    storage_partition: partition@1f0000 {
-      compatible = "zephyr,mapped-partition";
-      label = "storage";
-      reg = <0x1f0000 0x010000>;
-    };
-  };
-};
 """
+
+# MCUboot swaps 16 KiB logical sectors: 512-byte rows would need 1856 sectors of
+# swap status. 58 covers slot 1. Rows are erased and programmed in one step, so the
+# 512-byte write block is also MCUboot's trailer alignment (MCUBOOT_BOOT_MAX_ALIGN).
+_MCUBOOT_LOGICAL_SECTOR = 0x4000
+_MCUBOOT_MAX_SECTORS = 0xE8000 // _MCUBOOT_LOGICAL_SECTOR
+
 
 # MXCRYPTO v2 is at CRYPTO_BASE in the CY8C624ABZI-S2D44 device header.
 _ENTROPY_OVERLAY = """
@@ -307,16 +399,110 @@ def config_schema(config: ConfigType) -> ConfigType:
             "entropy support. Use the source in the Infineon platform documentation.",
             [CONF_FRAMEWORK, CONF_SOURCE],
         )
-    advanced = framework.get(CONF_ADVANCED, {})
+    advanced = framework[CONF_ADVANCED] = _ADVANCED_SCHEMA(
+        framework.get(CONF_ADVANCED, {})
+    )
+    bootloader = infineon_psoc6_family.bootloader(advanced)
+    _validate_signing_key(framework, bootloader)
     resolved = resolve_variant(VARIANT, config, "mainline PSoC 6 support")
     set_variant_core_data(
         resolved,
         config,
-        bootloader=infineon_psoc6_family.bootloader(advanced),
+        bootloader=bootloader,
         sdk_source=source,
         runner=advanced.get(CONF_RUNNER),
     )
     return config
+
+
+def _validate_signing_key(framework: ConfigType, bootloader: str) -> None:
+    advanced = framework[CONF_ADVANCED]
+    key = advanced.get(CONF_SIGNING_KEY)
+    insecure = advanced[CONF_INSECURE_DEVELOPMENT_KEY]
+    path = [CONF_FRAMEWORK, CONF_ADVANCED]
+    if bootloader != BOOTLOADER_MCUBOOT:
+        if key is not None or insecure:
+            option = (
+                CONF_SIGNING_KEY if key is not None else CONF_INSECURE_DEVELOPMENT_KEY
+            )
+            raise cv.Invalid(
+                f"'{option}' requires '{CONF_BOOTLOADER}: {BOOTLOADER_MCUBOOT}'",
+                [*path, option],
+            )
+        return
+    for name, value in framework.get(CONF_KCONFIG_OPTIONS, {}).items():
+        values = (
+            [((name, image), item) for image, item in value.items()]
+            if isinstance(value, dict)
+            else [((name,), value)]
+        )
+        for option_path, item in values:
+            symbol = option_path[-1].removeprefix("CONFIG_")
+            if symbol in _KEY_FILE_KCONFIG:
+                raise cv.Invalid(
+                    f"Set the MCUboot key with '{CONF_SIGNING_KEY}' instead of "
+                    f"'{CONF_KCONFIG_OPTIONS}', so ESPHome can verify the build used it",
+                    [CONF_FRAMEWORK, CONF_KCONFIG_OPTIONS, *option_path],
+                )
+            if symbol == "MCUBOOT_EXTRA_IMGTOOL_ARGS":
+                _validate_imgtool_args(
+                    str(item), [CONF_FRAMEWORK, CONF_KCONFIG_OPTIONS, *option_path]
+                )
+            if symbol == _CONFIRMED_IMAGE_KCONFIG and _kconfig_enabled(item):
+                raise cv.Invalid(
+                    _CONFIRMED_IMAGE_ERROR,
+                    [CONF_FRAMEWORK, CONF_KCONFIG_OPTIONS, *option_path],
+                )
+    if key is not None and insecure:
+        raise cv.Invalid(
+            f"'{CONF_SIGNING_KEY}' and '{CONF_INSECURE_DEVELOPMENT_KEY}' exclude each "
+            "other",
+            [*path, CONF_INSECURE_DEVELOPMENT_KEY],
+        )
+    if key is None and not insecure:
+        raise cv.Invalid(
+            f"MCUboot needs '{CONF_SIGNING_KEY}': the path of your private ECDSA P-256 "
+            "PEM key, e.g. from 'imgtool keygen -t ecdsa-p256 -k <file>'. Without one "
+            "MCUboot's published development key would sign the firmware, and anyone "
+            f"could sign images the device boots. Set '{CONF_INSECURE_DEVELOPMENT_KEY}: "
+            "true' only for test builds.",
+            [*path, CONF_SIGNING_KEY],
+        )
+    if insecure:
+        _LOGGER.warning(
+            "MCUboot signs with its published development key (root-ec-p256.pem): "
+            "anyone can sign firmware this device will boot. Never use '%s: true' "
+            "for a production device.",
+            CONF_INSECURE_DEVELOPMENT_KEY,
+        )
+
+
+# imgtool pads a confirmed image to slot 1's larger size, so its trailer lands in
+# slot 1 when flashed
+_CONFIRMED_IMAGE_KCONFIG = "MCUBOOT_GENERATE_CONFIRMED_IMAGE"
+_CONFIRMED_IMAGE_ERROR = (
+    f"{_CONFIRMED_IMAGE_KCONFIG} is not supported on the CY8C624A: its padded "
+    "image would write its trailer into slot 1. ESPHome confirms the running image "
+    "itself."
+)
+
+
+def _kconfig_enabled(value: object) -> bool:
+    return value is not False and str(value).strip().lower() not in ("n", "false", "0")
+
+
+def _validate_imgtool_args(value: str, path: list[str]) -> None:
+    """Zephyr adds these after its own --key, so imgtool would take a key here."""
+    try:
+        options = imgtool_options(value)
+    except ValueError as err:
+        raise cv.Invalid(f"Invalid imgtool sign arguments: {err}", path) from err
+    if used := imgtool_key_options(options):
+        raise cv.Invalid(
+            f"{', '.join(used)} would sign the app with another key than MCUboot "
+            f"checks; set the key with '{CONF_SIGNING_KEY}'",
+            path,
+        )
 
 
 def to_code(config: ConfigType) -> None:
@@ -333,8 +519,13 @@ def to_code(config: ConfigType) -> None:
     zephyr_add_prj_conf("ZMS_CUSTOM_BLOCK_SIZE", 512)
     zephyr_add_prj_conf("ZMS_NO_DOUBLE_WRITE", True)
     zephyr_add_prj_conf("SETTINGS_ZMS_SECTOR_SIZE_MULT", 16)
+    if zephyr_data()[KEY_BOOTLOADER] == BOOTLOADER_MCUBOOT:
+        _mcuboot_to_code(
+            config.get(CONF_FRAMEWORK, {}).get(CONF_ADVANCED, {}).get(CONF_SIGNING_KEY)
+        )
+    elif config[CONF_BOARD] == _BOARD:
+        zephyr_add_overlay(_APP_CHOSEN_OVERLAY + _CORE_FLASH_OVERLAY)
     if config[CONF_BOARD] == _BOARD:
-        zephyr_add_overlay(_CORE_FLASH_OVERLAY)
         if CONF_WIFI in CORE.config:
             zephyr_add_overlay(_WIFI_OVERLAY)
             zephyr_add_prj_conf("CYW43439", True)
@@ -347,3 +538,88 @@ def to_code(config: ConfigType) -> None:
             zephyr_add_prj_conf("CYW43439", True)
             zephyr_add_prj_conf("CYW43439_MURATA_1YN", True)
             zephyr_add_blobs(*VARIANT.transport_blobs["ble"])
+
+
+def _mcuboot_to_code(signing_key: Path | None) -> None:
+    zephyr_add_sysbuild_conf("BOOTLOADER_MCUBOOT", True)
+    # sysbuild's own BOOT_SIGNATURE_TYPE choice overrides a per-image setting.
+    zephyr_add_sysbuild_conf("BOOT_SIGNATURE_TYPE_ECDSA_P256", True)
+    if signing_key is not None:
+        # Absolute, so neither MCUboot's nor the app's build resolves it elsewhere
+        zephyr_add_sysbuild_conf(
+            "BOOT_SIGNATURE_KEY_FILE", Path(signing_key).as_posix()
+        )
+    zephyr_add_overlay(_APP_CHOSEN_OVERLAY + _MCUBOOT_FLASH_OVERLAY)
+    zephyr_add_overlay(_MCUBOOT_FLASH_OVERLAY, image="mcuboot")
+    zephyr_add_prj_conf(
+        "MCUBOOT_LOGICAL_SECTOR_SIZE",
+        HexValue(_MCUBOOT_LOGICAL_SECTOR),
+        image="mcuboot",
+    )
+    zephyr_add_prj_conf("MCUBOOT_VERIFY_LOGICAL_SECTORS", True, image="mcuboot")
+    zephyr_add_prj_conf("BOOT_MAX_IMG_SECTORS_AUTO", False, image="mcuboot")
+    zephyr_add_prj_conf("BOOT_MAX_IMG_SECTORS", _MCUBOOT_MAX_SECTORS, image="mcuboot")
+    # The image manager is always built in to confirm the image (see zephyr's
+    # _mcuboot_confirmation_to_code()); uploads must start one logical sector into
+    # slot 1, where MCUboot expects them.
+    zephyr_add_prj_conf("IMG_CUSTOM_SECTOR_SIZE", _MCUBOOT_LOGICAL_SECTOR)
+    # imgtool otherwise checks the image against a 128-sector trailer. It still
+    # counts three status writes per sector where offset swap needs two, so it,
+    # not MCUboot, limits the signed image (see check_mcuboot_swap_limit()).
+    zephyr_add_prj_conf(
+        "MCUBOOT_EXTRA_IMGTOOL_ARGS", f"--max-sectors {_MCUBOOT_MAX_SECTORS}"
+    )
+
+
+def check_signing_key(build_dir: Path, signing_key: Path | None) -> Path:
+    """The key the build used. Fail unless sysbuild, MCUboot and the app's signing
+    all used one key, and it is the configured signing_key; without one
+    (insecure_development_key), warn which key it was."""
+    used = {}
+    for relpath, symbol in _KEY_FILE_CONFIGS:
+        config_file = build_dir / relpath
+        if (value := _kconfig_string(config_file, symbol)) is None:
+            raise EsphomeError(
+                f"Cannot verify the MCUboot key: no {symbol} in {config_file}"
+            )
+        used[symbol] = Path(value)
+    keys = set(used.values())
+    if len(keys) != 1:
+        raise EsphomeError(
+            "MCUboot and the app were built with different keys: "
+            + ", ".join(f"{symbol}={key}" for symbol, key in used.items())
+        )
+    (key,) = keys
+    if signing_key is None:
+        _LOGGER.warning("Signed with the insecure development key %s", key)
+    elif key != Path(signing_key):
+        raise EsphomeError(
+            f"The build signed with {key}, not the configured '{CONF_SIGNING_KEY}' "
+            f"{signing_key}"
+        )
+    return key
+
+
+def _kconfig_string(config_file: Path, symbol: str) -> str | None:
+    if not config_file.is_file():
+        return None
+    prefix = f"{symbol}="
+    for line in config_file.read_text(encoding="utf-8").splitlines():
+        if line.startswith(prefix):
+            return line[len(prefix) :].strip().strip('"')
+    return None
+
+
+def post_build(python_bin: Path, west_env: dict) -> None:
+    """Check the MCUboot key the build and the signed images used, and write the
+    factory HEX."""
+    if zephyr_data()[KEY_BOOTLOADER] != BOOTLOADER_MCUBOOT:
+        return
+    build_dir = CORE.relative_build_path(".west_build")
+    advanced = CORE.config[PLATFORM_INFINEON][CONF_FRAMEWORK][CONF_ADVANCED]
+    app_config = build_dir / "zephyr" / "zephyr" / ".config"
+    if _kconfig_string(app_config, f"CONFIG_{_CONFIRMED_IMAGE_KCONFIG}") == "y":
+        raise EsphomeError(_CONFIRMED_IMAGE_ERROR)
+    key = check_signing_key(build_dir, advanced.get(CONF_SIGNING_KEY))
+    verify_signed_images(build_dir, key, python_bin, west_env)
+    write_factory_hex(build_dir, python_bin, west_env)
