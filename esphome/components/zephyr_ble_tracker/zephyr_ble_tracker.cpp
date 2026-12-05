@@ -242,9 +242,14 @@ void ZephyrBLETracker::apply_deferred_() {
   const bool start = this->deferred_start_;
   this->deferred_stop_ = false;
   this->deferred_start_ = false;
-  if (stop)
+  if (stop) {
     this->stop_scan_();
-  if (start)
+    // Its on_scan_end may have requested a newer stop, which the stop above
+    // already satisfies and which supersedes the saved restart.
+    if (!this->scan_running_)
+      this->deferred_stop_ = false;
+  }
+  if (start && this->scan_requested_)
     this->start_scan();
 }
 

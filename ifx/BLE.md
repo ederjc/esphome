@@ -80,7 +80,8 @@ standalone `nrf52:` platform is rejected until someone builds and tests it.
   recurse. `scan_running()` reports false as soon as a stop is requested, so
   a `start_scan` action after it restarts the scan. Delivery stops after the
   report that requested a stop. A stop requested from `on_scan_end` ends the
-  period that just ended, without a second `on_scan_end`. Reports still
+  period that just ended, without a second `on_scan_end`, and cancels a
+  restart requested before that stop was applied. Reports still
   queued from a stopped scan are dropped.
 - **Mode switch:** a running scan switches between active and passive by
   stopping and restarting the controller scan. The new mode is kept only if

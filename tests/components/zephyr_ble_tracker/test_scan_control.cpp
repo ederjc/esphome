@@ -305,6 +305,55 @@ TEST_F(ZephyrBleTrackerTest, StartStopFromStopScanEndDoesNotRecurse) {
   EXPECT_TRUE(this->tracker.is_idle());
 }
 
+// Regression: the restart saved from on_ble_advertise ran even after the
+// on_scan_end of its stop had cancelled it with a newer stop.
+TEST_F(ZephyrBleTrackerTest, ScanEndStopCancelsRestartFromAdvertise) {
+  this->queue_reports(3);
+  this->listener.on_device = [this](int seen) {
+    this->tracker.stop_scan();
+    yaml_start_scan(this->tracker, true);
+  };
+  this->listener.on_end = [this](int ends) { this->tracker.stop_scan(); };
+  this->tracker.loop();
+
+  EXPECT_EQ(this->listener.seen, 1);
+  EXPECT_EQ(this->listener.scan_ends, 1);
+  EXPECT_EQ(fake().stops, 1);
+  EXPECT_EQ(fake().starts.size(), 1u);
+  EXPECT_FALSE(this->tracker.scan_running());
+  EXPECT_TRUE(this->tracker.is_idle());
+
+  this->tracker.expire_retry_floor();
+  this->tracker.loop();
+  EXPECT_EQ(this->listener.scan_ends, 1);
+  EXPECT_EQ(fake().starts.size(), 1u);
+}
+
+TEST_F(ZephyrBleTrackerTest, ScanEndStopStartKeepsRestartFromAdvertise) {
+  this->queue_reports(3);
+  this->listener.on_device = [this](int seen) {
+    this->tracker.stop_scan();
+    yaml_start_scan(this->tracker, true);
+  };
+  this->listener.on_end = [this](int ends) {
+    this->tracker.stop_scan();
+    yaml_start_scan(this->tracker, true);
+  };
+  this->tracker.loop();
+
+  EXPECT_EQ(this->listener.scan_ends, 1);
+  EXPECT_EQ(fake().stops, 1);
+  EXPECT_EQ(fake().starts.size(), 2u);
+  EXPECT_TRUE(this->tracker.scan_running());
+
+  // The newer stop was satisfied by the first one: no second stop or scan end.
+  this->tracker.loop();
+  EXPECT_EQ(this->listener.scan_ends, 1);
+  EXPECT_EQ(fake().stops, 1);
+  EXPECT_EQ(fake().starts.size(), 2u);
+  EXPECT_TRUE(this->tracker.scan_running());
+}
+
 TEST_F(ZephyrBleTrackerTest, OneShotRestartedFromScanEndRunsAgain) {
   yaml_start_scan(this->tracker, false);
   this->listener.on_end = [this](int ends) {
