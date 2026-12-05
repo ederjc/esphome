@@ -312,31 +312,69 @@ def get_app_edt(pending: str = "", label_stubs: Mapping[str, str] | None = None)
     )
 
 
-def get_watchdog_node_label(board: str) -> tuple[str | None, bool]:
-    """``(label, already_working)`` for the board's watchdog: the node its watchdog0
-    alias names, even if disabled, or else a node whose binding is in Zephyr's
-    bindings/watchdog/ folder, enabled ones first. already_working is True when the
-    aliased node is enabled."""
+def _get_aliased_node(
+    board: str, alias: str, binding_dir: str
+) -> tuple[Any | None, bool]:
+    """``(node, already_working)``: the node `alias` names, even if disabled, or
+    else a labelled node whose binding is in Zephyr's bindings/<binding_dir>/ folder,
+    enabled ones first. already_working is True when the aliased node is enabled."""
     edt = _get_edt(board)
     aliased = None
     for node in _iter_nodes(edt):
-        if "watchdog0" in node.aliases:
+        if alias in node.aliases:
             if node.status == "okay":
-                return (node.labels[0] if node.labels else None), True
+                return node, True
             aliased = node
     # The board's own choice, though disabled, before any guess
     if aliased is not None and aliased.labels:
-        return aliased.labels[0], False
-    watchdogs = [
+        return aliased, False
+    candidates = [
         node
         for node in _iter_nodes(edt)
         if node.binding_path
-        and Path(node.binding_path).parent.name == "watchdog"
+        and Path(node.binding_path).parent.name == binding_dir
         and node.labels
     ]
     # Enabled ones first; sort() keeps devicetree order otherwise
-    watchdogs.sort(key=lambda node: node.status != "okay")
-    return (watchdogs[0].labels[0], False) if watchdogs else (None, False)
+    candidates.sort(key=lambda node: node.status != "okay")
+    return (candidates[0], False) if candidates else (None, False)
+
+
+def _get_aliased_node_label(
+    board: str, alias: str, binding_dir: str
+) -> tuple[str | None, bool]:
+    """``(label, already_working)`` of the node _get_aliased_node() finds."""
+    node, already_working = _get_aliased_node(board, alias, binding_dir)
+    label = node.labels[0] if node is not None and node.labels else None
+    return label, already_working
+
+
+def get_watchdog_node_label(board: str) -> tuple[str | None, bool]:
+    """``(label, already_working)`` for the board's watchdog, see
+    _get_aliased_node_label(); hal.cpp uses the watchdog0 alias."""
+    return _get_aliased_node_label(board, "watchdog0", "watchdog")
+
+
+def get_rtc_node_label(board: str) -> tuple[str | None, bool]:
+    """``(label, already_working)`` for the board's real-time clock, see
+    _get_aliased_node_label(); ESPHome uses the rtc alias."""
+    return _get_aliased_node_label(board, "rtc", "rtc")
+
+
+def get_rtc_wakeup_problem(board: str, compatible: str) -> str | None:
+    """Why the board's real-time clock (the node get_rtc_node_label() names) cannot
+    wake the chip from sys_poweroff(), or None when it is a `compatible` node with
+    the wakeup-source property."""
+    node, _ = _get_aliased_node(board, "rtc", "rtc")
+    if node is None:
+        return "the devicetree describes no real-time clock"
+    name = f"'{node.labels[0]}'" if node.labels else "the rtc alias target"
+    if compatible not in node.compats:
+        return f"{name} is no '{compatible}' RTC"
+    prop = node.props.get("wakeup-source")
+    if prop is None or not prop.val:
+        return f"{name} lacks the wakeup-source property"
+    return None
 
 
 def resolve_zephyr_bus(

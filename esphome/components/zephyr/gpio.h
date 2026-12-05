@@ -45,7 +45,7 @@ class ZephyrGPIOPin final : public GPIOPin {
   }
   ISRInternalGPIOPin to_isr() const;
 #if defined(USE_ZEPHYR_VARIANT_FAMILY_NORDIC) || defined(USE_ZEPHYR_VARIANT_FAMILY_ESP32) || \
-    defined(USE_ZEPHYR_VARIANT_FAMILY_STM32)
+    defined(USE_ZEPHYR_VARIANT_FAMILY_STM32) || defined(USE_ZEPHYR_VARIANT_FAMILY_INFINEON_PSOC6)
   /// Make the pin wake the chip from sys_poweroff() at the physical `level`; returns the Zephyr error code.
   int arm_wakeup(bool level);
 #endif

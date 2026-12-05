@@ -279,6 +279,11 @@ class ZephyrData(TypedDict):
     runner: NotRequired[str | None]
     # RTT channel -> its user ("logger", "uart 'id'"), claimed by rtt.enable_rtt_node()
     rtt_channels: NotRequired[dict[int, str]]
+    # Label of the devicetree RTC behind the rtc alias once zephyr_require_rtc() ran,
+    # "" when the board's enabled alias target has none
+    rtc_label: NotRequired[str | None]
+    # framework: overlays: app: is set, so the board devicetree is not the final one
+    user_app_overlay: NotRequired[bool]
 
 
 def zephyr_set_core_data(config: ConfigType) -> None:
@@ -1130,6 +1135,68 @@ def _watchdog_to_code(config: ConfigType) -> None:
         # Identifies the stalled thread on the console from the watchdog callback (see
         # hal.cpp) -- without THREAD_NAME, k_thread_name_get() just returns NULL.
         zephyr_add_prj_conf("THREAD_NAME", True)
+
+
+def zephyr_require_rtc(feature: str) -> None:
+    """Build the Zephyr RTC driver for `feature` and make DT_ALIAS(rtc) name an
+    enabled devicetree RTC, or raise if the board has none. Call from to_code(): the
+    lookup reads the board devicetree. With a user app overlay, which may supply the
+    RTC, only the firmware's BUILD_ASSERT on the final devicetree decides."""
+    data = zephyr_data()
+    if data.get("rtc_label") is None:
+        from .dts_lookup import get_rtc_node_label
+
+        board = data[KEY_BOARD]
+        label, already_working = get_rtc_node_label(board)
+        if not already_working and label is None and data.get("user_app_overlay"):
+            # The user's overlay may add the RTC; the firmware checks the merged tree
+            _LOGGER.debug(
+                "%s: board '%s' describes no RTC; deferring to the build check of "
+                "the overlaid devicetree",
+                feature,
+                board,
+            )
+        elif not already_working and label is None:
+            raise EsphomeError(
+                f"{feature} needs a real-time clock in the devicetree of board "
+                f"'{board}' (an 'rtc' alias or a node with a Zephyr RTC binding), "
+                "but the selected Zephyr source describes none"
+            )
+        if not already_working and label is not None:
+            zephyr_add_overlay(
+                f'&{label} {{ status = "okay"; }};\n'
+                f"/ {{ aliases {{ rtc = &{label}; }}; }};"
+            )
+        # An enabled alias target needs no label
+        data["rtc_label"] = label or ""
+    zephyr_add_prj_conf("RTC", True)
+
+
+def zephyr_require_rtc_wakeup(feature: str, compatible: str) -> None:
+    """zephyr_require_rtc() with alarms, raising unless that RTC's alarm wakes the
+    chip from sys_poweroff(): a `compatible` node with the wakeup-source property.
+    This reads the board devicetree; the firmware checks the final one again, and
+    alone decides when a user app overlay may change the node."""
+    zephyr_require_rtc(feature)
+    from .dts_lookup import get_rtc_wakeup_problem
+
+    board = zephyr_data()[KEY_BOARD]
+    problem = get_rtc_wakeup_problem(board, compatible)
+    if problem is not None and zephyr_data().get("user_app_overlay"):
+        # The user's overlay may add wakeup-source; the firmware checks the merged tree
+        _LOGGER.debug(
+            "%s: board '%s' %s; deferring to the build check of the overlaid "
+            "devicetree",
+            feature,
+            board,
+            problem,
+        )
+    elif problem is not None:
+        raise EsphomeError(
+            f"{feature} wakes the chip from power-off with an RTC alarm, but in the "
+            f"devicetree of board '{board}' {problem}"
+        )
+    zephyr_add_prj_conf("RTC_ALARM", True)
 
 
 @coroutine_with_priority(CoroPriority.FINAL)

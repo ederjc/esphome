@@ -119,12 +119,16 @@ void ZephyrGPIOPin::pin_mode(gpio::Flags flags) {
 }
 
 #if defined(USE_ZEPHYR_VARIANT_FAMILY_NORDIC) || defined(USE_ZEPHYR_VARIANT_FAMILY_ESP32) || \
-    defined(USE_ZEPHYR_VARIANT_FAMILY_STM32)
+    defined(USE_ZEPHYR_VARIANT_FAMILY_STM32) || defined(USE_ZEPHYR_VARIANT_FAMILY_INFINEON_PSOC6)
 int ZephyrGPIOPin::arm_wakeup(bool level) {
   const gpio_pin_t pin = this->pin_ % this->gpio_size_;
 #ifdef USE_ZEPHYR_VARIANT_FAMILY_NORDIC
   // GPIO sense on the pin is what wakes the chip from System OFF
   return gpio_pin_interrupt_configure(this->gpio_, pin, level ? GPIO_INT_LEVEL_HIGH : GPIO_INT_LEVEL_LOW);
+#elif defined(USE_ZEPHYR_VARIANT_FAMILY_INFINEON_PSOC6)
+  // Arms the Hibernate wakeup source of a dedicated wakeup pin
+  return gpio_pin_interrupt_configure(this->gpio_, pin,
+                                      (level ? GPIO_INT_LEVEL_HIGH : GPIO_INT_LEVEL_LOW) | GPIO_INT_WAKEUP);
 #else
   // The drivers read the wake level from GPIO_ACTIVE_LOW; the pull resistor keeps its setting
 #ifdef USE_ZEPHYR_VARIANT_FAMILY_ESP32

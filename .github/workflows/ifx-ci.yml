@@ -85,6 +85,8 @@ jobs:
           python -m pytest -q --no-cov "${tests[@]}"
       - name: Run BMM350 C++ behavior tests
         run: python script/cpp_unit_test.py bmm350
+      - name: Run RTC wakeup and RTC epoch C++ tests
+        run: python script/cpp_unit_test.py deep_sleep zephyr_rtc
       - name: Run Zephyr BLE tracker scan-control C++ tests
         run: python script/cpp_unit_test.py zephyr_ble_tracker
       - name: Run portable radar protocol, acquisition and SPI delegate tests
@@ -145,6 +147,22 @@ jobs:
         run: >-
           python -m pytest -q --no-cov
           tests/unit_tests/components/zephyr/test_infineon_psoc6_devicetree.py
+      - name: Compile the PSoC 6 RTC and Hibernate fixtures
+        if: steps.smoke.outputs.enabled == 'true'
+        shell: bash
+        run: |
+          ref='refs/tags/ifx-psoc6-v4.5.0-rtc.1^{}'
+          resolved=$(git ls-remote --exit-code https://github.com/ederjc/zephyr.git "$ref")
+          if [[ "$resolved" != "c7db6bab56c02d58ae698ebd10266c2a62744438"$'\t'"$ref" ]]; then
+            echo "::error::The RTC Zephyr tag no longer points to the reviewed commit."
+            exit 1
+          fi
+          yamllint tests/components/infineon/test-rtc-deep-sleep.zephyr.yaml
+          yamllint tests/components/infineon/test-deep-sleep-pin.zephyr.yaml
+          yamllint tests/components/infineon/test-deep-sleep-pin-timer.zephyr.yaml
+          python -m esphome compile tests/components/infineon/test-rtc-deep-sleep.zephyr.yaml
+          python -m esphome compile tests/components/infineon/test-deep-sleep-pin.zephyr.yaml
+          python -m esphome compile tests/components/infineon/test-deep-sleep-pin-timer.zephyr.yaml
       - name: Compile the PSoC 6 Wi-Fi + BLE scanner fixture
         if: steps.smoke.outputs.enabled == 'true'
         run: |
