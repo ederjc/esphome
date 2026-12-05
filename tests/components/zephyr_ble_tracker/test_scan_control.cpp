@@ -1,10 +1,12 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <deque>
 #include <functional>
 #include <vector>
 
+#include "esphome/components/ble_device_base/automation.h"
 #include "esphome/components/zephyr_ble_tracker/zephyr_ble_tracker.h"
 
 // The controller side of the tracker, scripted by the tests below.
@@ -83,18 +85,36 @@ class Listener : public ble_device_base::ESPBTDeviceListener {
       this->on_device(this->seen);
     return false;
   }
-  void on_scan_end() override { this->scan_ends++; }
+  void on_scan_end() override {
+    this->scan_ends++;
+    this->depth++;
+    this->max_depth = std::max(this->max_depth, this->depth);
+    if (this->on_end && this->depth < 16)  // the cap only keeps a regression from overflowing the stack
+      this->on_end(this->scan_ends);
+    this->depth--;
+  }
 
   std::function<void(int seen)> on_device;
+  std::function<void(int ends)> on_end;
   int seen{0};
   int scan_ends{0};
+  int depth{0};
+  int max_depth{0};
 };
 
 class TestTracker : public ZephyrBLETracker {
  public:
   // As if the retry floor had elapsed since the last controller start.
   void expire_retry_floor() { this->last_scan_start_attempt_ = App.get_loop_component_start_time() - 1000; }
+  // As if scan_duration_ had elapsed: ends a continuous period or a one-shot scan.
+  void expire_scan_duration() {
+    this->scan_period_start_ = App.get_loop_component_start_time() - this->scan_duration_;
+    this->scan_start_time_ = this->scan_period_start_;
+  }
 };
+
+// The body of the generated zephyr_ble_tracker.start_scan action.
+void yaml_start_scan(ZephyrBLETracker &tracker, bool continuous) { ble_device_base::start_scan(&tracker, continuous); }
 
 class ZephyrBleTrackerTest : public ::testing::Test {
  protected:
@@ -126,7 +146,7 @@ TEST_F(ZephyrBleTrackerTest, StopFromAdvertiseStaysStopped) {
     this->tracker.stop_scan();
     // Deferred: the controller is stopped once the dispatch has returned.
     EXPECT_EQ(fake().stops, 0);
-    EXPECT_TRUE(this->tracker.scan_running());
+    EXPECT_FALSE(this->tracker.scan_running());
   };
   this->tracker.expire_retry_floor();
   this->tracker.loop();
@@ -216,21 +236,119 @@ TEST_F(ZephyrBleTrackerTest, ModeSwitchStopFailureKeepsTheOldMode) {
   EXPECT_EQ(fake().starts.size(), 1u);  // no start in a mode that was never committed
 }
 
-TEST_F(ZephyrBleTrackerTest, ModeSwitchFromAdvertiseIsAppliedAfterTheDispatch) {
-  this->queue_reports(2);
+// Regression: with the stop deferred, the YAML start action saw a running scan
+// and returned, so the scan stayed stopped.
+TEST_F(ZephyrBleTrackerTest, StopThenYamlStartFromAdvertiseRestarts) {
+  this->queue_reports(3);
   this->listener.on_device = [this](int seen) {
-    if (seen == 1) {
-      EXPECT_TRUE(this->tracker.request_scan_mode(true));
-      EXPECT_EQ(fake().stops, 0);
-    }
+    this->tracker.stop_scan();
+    yaml_start_scan(this->tracker, this->tracker.configured_continuous());
   };
   this->tracker.loop();
 
-  EXPECT_EQ(this->listener.seen, 2);
-  EXPECT_TRUE(this->tracker.scan_active());
-  EXPECT_TRUE(this->tracker.scan_running());
   EXPECT_EQ(fake().stops, 1);
-  EXPECT_TRUE(fake().starts.back());
+  EXPECT_EQ(fake().starts.size(), 2u);
+  EXPECT_EQ(this->listener.scan_ends, 1);
+  EXPECT_TRUE(this->tracker.scan_running());
+  EXPECT_TRUE(this->tracker.scan_continuous());
+}
+
+// Regression: on_scan_end -> stop_scan fired on_scan_end again from inside
+// the stop, and a start/stop automation recursed until the stack overflowed.
+TEST_F(ZephyrBleTrackerTest, StopFromContinuousScanEndFiresOneScanEnd) {
+  this->listener.on_end = [this](int ends) { this->tracker.stop_scan(); };
+  this->tracker.expire_scan_duration();
+  this->tracker.loop();
+
+  EXPECT_EQ(this->listener.scan_ends, 1);
+  EXPECT_EQ(this->listener.max_depth, 1);
+  EXPECT_EQ(fake().stops, 1);
+  EXPECT_FALSE(this->tracker.scan_running());
+  EXPECT_TRUE(this->tracker.is_idle());
+}
+
+TEST_F(ZephyrBleTrackerTest, StopStartFromScanEndDoesNotRecurse) {
+  this->listener.on_end = [this](int ends) {
+    this->tracker.stop_scan();
+    yaml_start_scan(this->tracker, true);
+  };
+  this->tracker.expire_scan_duration();
+  this->tracker.loop();
+
+  EXPECT_EQ(this->listener.scan_ends, 1);
+  EXPECT_EQ(this->listener.max_depth, 1);
+  EXPECT_EQ(fake().stops, 1);
+  EXPECT_EQ(fake().starts.size(), 2u);
+  EXPECT_TRUE(this->tracker.scan_running());
+
+  // A new period: no further on_scan_end until it elapses.
+  this->tracker.loop();
+  EXPECT_EQ(this->listener.scan_ends, 1);
+}
+
+TEST_F(ZephyrBleTrackerTest, StartStopFromStopScanEndDoesNotRecurse) {
+  this->listener.on_end = [this](int ends) {
+    yaml_start_scan(this->tracker, true);
+    this->tracker.stop_scan();
+  };
+  this->tracker.stop_scan();  // outside any dispatch, e.g. from an interval
+
+  EXPECT_EQ(this->listener.scan_ends, 1);
+  EXPECT_EQ(this->listener.max_depth, 1);
+  EXPECT_EQ(fake().stops, 1);
+  EXPECT_FALSE(this->tracker.scan_running());
+
+  this->tracker.expire_retry_floor();
+  this->tracker.loop();
+  EXPECT_EQ(this->listener.scan_ends, 1);
+  EXPECT_EQ(fake().starts.size(), 1u);
+  EXPECT_TRUE(this->tracker.is_idle());
+}
+
+TEST_F(ZephyrBleTrackerTest, OneShotRestartedFromScanEndRunsAgain) {
+  yaml_start_scan(this->tracker, false);
+  this->listener.on_end = [this](int ends) {
+    if (ends == 1)
+      yaml_start_scan(this->tracker, false);
+  };
+  this->tracker.expire_scan_duration();
+  this->tracker.loop();
+
+  EXPECT_EQ(this->listener.scan_ends, 1);
+  EXPECT_EQ(fake().stops, 1);
+  EXPECT_EQ(fake().starts.size(), 2u);
+  EXPECT_TRUE(this->tracker.scan_running());
+  EXPECT_FALSE(this->tracker.scan_continuous());
+}
+
+// Regression: a mode request from a dispatch returned true before the
+// controller restart ran, and a failed restart was never reported.
+TEST_F(ZephyrBleTrackerTest, ModeSwitchFromAdvertiseIsRefused) {
+  fake().start_result = -EIO;
+  this->queue_reports(2);
+  bool accepted = true;
+  this->listener.on_device = [this, &accepted](int seen) {
+    if (seen == 1)
+      accepted = this->tracker.request_scan_mode(true);
+  };
+  this->tracker.loop();
+
+  EXPECT_FALSE(accepted);
+  EXPECT_EQ(this->listener.seen, 2);
+  EXPECT_FALSE(this->tracker.scan_active());
+  EXPECT_TRUE(this->tracker.scan_running());
+  EXPECT_EQ(fake().stops, 0);
+  EXPECT_EQ(fake().starts.size(), 1u);
+}
+
+TEST_F(ZephyrBleTrackerTest, ModeSwitchFromScanEndOfAStoppedScanApplies) {
+  bool accepted = false;
+  this->listener.on_end = [this, &accepted](int ends) { accepted = this->tracker.request_scan_mode(true); };
+  this->tracker.stop_scan();
+
+  EXPECT_TRUE(accepted);
+  EXPECT_TRUE(this->tracker.scan_active());
+  EXPECT_EQ(fake().starts.size(), 1u);
 }
 
 }  // namespace

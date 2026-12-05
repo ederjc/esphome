@@ -147,7 +147,10 @@ void ZephyrBLETracker::loop() {
     // Fire on_scan_end() once per scan_duration_ window (esp32_ble_tracker parity).
     if (now - this->scan_period_start_ >= this->scan_duration_) {
       this->fire_scan_end_();
-      this->scan_period_start_ = now;
+      // A stop requested by on_scan_end ends this period without a second on_scan_end.
+      this->apply_deferred_();
+      if (this->scan_running_)
+        this->begin_scan_period_();
     }
     return;
   }
@@ -157,6 +160,7 @@ void ZephyrBLETracker::loop() {
     // Before the stop: its on_scan_end may request the next one-shot.
     this->scan_requested_ = false;
     this->stop_scan_();
+    this->apply_deferred_();
   }
 }
 
@@ -232,18 +236,16 @@ void ZephyrBLETracker::handle_report_(const ScanReport &report) {
 }
 
 void ZephyrBLETracker::apply_deferred_() {
-  if (this->deferred_stop_) {
-    this->deferred_stop_ = false;
+  // Snapshot: requests raised by the on_scan_end of the stop below are applied
+  // by the next call, never from inside it, so automations cannot recurse.
+  const bool stop = this->deferred_stop_;
+  const bool start = this->deferred_start_;
+  this->deferred_stop_ = false;
+  this->deferred_start_ = false;
+  if (stop)
     this->stop_scan_();
-  }
-  if (this->deferred_start_) {
-    this->deferred_start_ = false;
+  if (start)
     this->start_scan();
-  }
-  if (this->deferred_mode_) {
-    this->deferred_mode_ = false;
-    this->request_scan_mode(this->deferred_mode_active_);
-  }
 }
 
 void ZephyrBLETracker::start_scan() {
@@ -286,22 +288,21 @@ void ZephyrBLETracker::restart_scan_duration() {
 }
 
 bool ZephyrBLETracker::request_scan_mode(bool active) {
-  if (this->dispatching_) {
-    // Restarting the controller here could end the scan, and with it re-enter
-    // the dispatch this call came from. Applied (or refused) right after it.
-    this->deferred_mode_ = true;
-    this->deferred_mode_active_ = active;
-    this->enable_loop();
-    return true;
-  }
   if (this->scan_active_ == active)
     return true;
-  ESP_LOGV(TAG, "Scan mode %s", active ? "active" : "passive");
   if (!this->scan_running_) {
     // An idle scanner applies it on its next start.
+    ESP_LOGV(TAG, "Scan mode %s", active ? "active" : "passive");
     this->scan_active_ = active;
     return true;
   }
+  if (this->dispatching_) {
+    // Restarting the controller here could end the scan, and with it re-enter
+    // the dispatch this call came from. Refused: the result must be real.
+    ESP_LOGW(TAG, "Scan mode cannot change while delivering scan results");
+    return false;
+  }
+  ESP_LOGV(TAG, "Scan mode %s", active ? "active" : "passive");
   // Restart the controller scan only: the scan logically continues, so no
   // on_scan_end and no period reset. The mode is committed only once the
   // controller runs in it.
@@ -326,6 +327,8 @@ void ZephyrBLETracker::stop_scan() {
   // Cancel a start latched before setup(); without this an on_boot
   // start_scan/stop_scan pair would still start at the first loop().
   this->pending_start_ = false;
+  // A stop overrides a restart requested earlier in the same dispatch.
+  this->deferred_start_ = false;
   this->scan_continuous_ = false;
   this->scan_requested_ = false;
 #ifdef USE_OTA_STATE_LISTENER
@@ -336,9 +339,9 @@ void ZephyrBLETracker::stop_scan() {
 #endif
   if (this->dispatching_) {
     // Stopping inside the dispatch would end the scan, and fire on_scan_end,
-    // underneath it. The drain stops after this report; loop() stops the controller.
+    // underneath it. The drain stops after this report; loop() stops the
+    // controller. scan_running() already reports false.
     this->deferred_stop_ = true;
-    this->deferred_start_ = false;
     this->enable_loop();
     return;
   }
@@ -373,8 +376,13 @@ void ZephyrBLETracker::start_scan_() {
            this->scan_active_ ? LOG_STR_LITERAL("active") : LOG_STR_LITERAL("passive"),
            this->scan_window_ * BLE_SCAN_UNIT_MS, this->scan_interval_ * BLE_SCAN_UNIT_MS);
   // Anchor the period to the scan, not to boot.
-  this->scan_period_start_ = App.get_loop_component_start_time();
+  this->begin_scan_period_();
   this->scan_start_time_ = this->scan_period_start_;
+}
+
+void ZephyrBLETracker::begin_scan_period_() {
+  this->scan_period_start_ = App.get_loop_component_start_time();
+  this->scan_end_fired_ = false;
 }
 
 void ZephyrBLETracker::stop_scan_() {
@@ -392,9 +400,10 @@ void ZephyrBLETracker::scan_stopped_() {
   // Queued reports would be delivered after on_scan_end, or into the next scan.
   bt_host::discard_reports();
   ESP_LOGD(TAG, "Scan stopped");
-  this->fire_scan_end_();
-  this->scan_period_start_ = App.get_loop_component_start_time();
-  // on_scan_end runs synchronously and may restart the scan; re-checked inside.
+  // Not twice for one period: a stop requested by on_scan_end ends the period it was delivered for.
+  if (!this->scan_end_fired_)
+    this->fire_scan_end_();
+  // Its automations' scan control is deferred: this keeps the loop for it.
   this->park_if_idle_();
 }
 
@@ -404,11 +413,13 @@ void ZephyrBLETracker::park_if_idle_() {
 }
 
 void ZephyrBLETracker::fire_scan_end_() {
+  this->scan_end_fired_ = true;
+  // Scan control from on_scan_end (and the flush) is deferred like from on_ble_advertise:
+  // a synchronous stop would fire on_scan_end again from inside it.
+  DispatchScope scope(this->dispatching_);
   // Deliver held advertisements whose scan response never came BEFORE on_scan_end fires.
-  if (!this->merger_.empty()) {
-    DispatchScope scope(this->dispatching_);
+  if (!this->merger_.empty())
     this->merger_.flush();
-  }
   if (this->dropped_reports_ != 0) {
     ESP_LOGW(TAG, "%" PRIu32 " advertising reports dropped (queue full)", this->dropped_reports_);
     this->dropped_reports_ = 0;

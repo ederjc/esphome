@@ -54,9 +54,9 @@ class ZephyrBLETracker : public Component
 
   // ---- Public scan control ----
   // Mirrors esp32_ble_tracker: set_scan_continuous() + start_scan() / stop_scan().
-  // Called while an advertisement is being dispatched (from on_ble_advertise
-  // and other consumers), start/stop/mode requests take effect on the scan
-  // intent at once and on the controller right after that dispatch returns.
+  // Called while scan results are delivered (on_ble_advertise, other
+  // consumers, on_scan_end), start/stop requests take effect on the scan
+  // intent at once and on the controller right after that delivery returns.
   void start_scan();
   void stop_scan();
   // Re-anchors the one-shot duration clock only (bk72xx parity); no-op while idle.
@@ -76,8 +76,12 @@ class ZephyrBLETracker : public Component
   }
   // The identity address, MSB first; all zeros until the stack is ready.
   void get_adapter_mac(uint8_t out[MAC_ADDRESS_SIZE]);
-  bool scan_running() { return this->scan_running_; }
+  // False as soon as a stop is requested, even one still deferred, so a start
+  // requested after it (ble_device_base::start_scan()) restarts the scan.
+  bool scan_running() { return this->scan_running_ && !this->deferred_stop_; }
   bool scan_active() { return this->scan_active_; }
+  // Synchronous: false while results are delivered to a running scan, as the
+  // controller restart cannot happen there.
   bool request_scan_mode(bool active);
 
   /// Reports delivered per loop() pass; the loop asks for another pass while
@@ -91,11 +95,14 @@ class ZephyrBLETracker : public Component
   void stop_scan_();
   // Marks the controller scan stopped: drops queued reports, fires on_scan_end, parks if idle.
   void scan_stopped_();
+  // Fires on_scan_end once for the current period; scan control from it is deferred.
   void fire_scan_end_();
+  // Starts a new on_scan_end period.
+  void begin_scan_period_();
   // Disables loop() when nothing is scanning, requested or deferred.
   void park_if_idle_();
-  bool has_deferred_() const { return this->deferred_stop_ || this->deferred_start_ || this->deferred_mode_; }
-  // Applies scan control requested during a dispatch, in request order.
+  bool has_deferred_() const { return this->deferred_stop_ || this->deferred_start_; }
+  // Applies scan control requested during a dispatch: stop, then start.
   void apply_deferred_();
   // Delivers up to REPORTS_PER_LOOP queued reports to the merger/dispatcher.
   void drain_reports_();
@@ -127,8 +134,7 @@ class ZephyrBLETracker : public Component
   // Controller work requested while dispatching_, applied by apply_deferred_().
   bool deferred_stop_ : 1 {false};
   bool deferred_start_ : 1 {false};
-  bool deferred_mode_ : 1 {false};
-  bool deferred_mode_active_ : 1 {false};
+  bool scan_end_fired_ : 1 {false};  // on_scan_end already fired for the current period
   bool scan_continuous_{true};
   // Set while advertisements are delivered to consumers, whose automations may call back into scan control.
   bool dispatching_{false};
