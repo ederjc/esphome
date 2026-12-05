@@ -117,20 +117,22 @@ def test_needs_the_variant_toolchain(build: MagicMock) -> None:
     build.assert_not_called()
 
 
-def _west_build_for_mcuboot(*args: object, **_kwargs: object) -> bool:
+def _west_build_for_mcuboot(
+    *args: object, hex_output: bool = True, **_: object
+) -> bool:
     """West build output of an MCUboot app; any west flash succeeds."""
     if "flash" in args[0]:
         return True
     app_dir = Path(CORE.firmware_bin).parent
     app_dir.mkdir(parents=True, exist_ok=True)
     (app_dir / ".config").write_text("CONFIG_BOOTLOADER_MCUBOOT=y\n")
-    for name in (
-        "zephyr.elf",
-        "zephyr.hex",
-        "zephyr.signed.bin",
-        "zephyr.signed.hex",
-        "zephyr.factory.hex",
-    ):
+    runners = "config:\n  elf_file: zephyr.elf\n  bin_file: zephyr.signed.bin\n"
+    images = ["zephyr.elf", "zephyr.signed.bin"]
+    if hex_output:
+        runners += "  hex_file: zephyr.signed.hex\n"
+        images += ["zephyr.hex", "zephyr.signed.hex", "zephyr.factory.hex"]
+    (app_dir / "runners.yaml").write_text(runners)
+    for name in images:
         (app_dir / name).write_text("built")
     return True
 
@@ -152,6 +154,7 @@ def test_a_failed_post_build_check_leaves_nothing_to_deploy(
 
     assert sorted(path.name for path in app_dir.iterdir()) == [
         ".config",
+        "runners.yaml",
         "zephyr.elf",
         "zephyr.hex",
     ]
@@ -209,3 +212,18 @@ def test_a_checked_mcuboot_build_is_flashed_until_an_image_changes(
     with pytest.raises(EsphomeError, match="recompile before flashing"):
         _upload_over_pyocd(build)
     assert not _west_flashes(build)
+
+
+def test_a_checked_bin_only_mcuboot_build_is_kept_and_flashed(
+    build: MagicMock,
+) -> None:
+    """Like the default Zephyr ESP32-H2 build, which writes no HEX."""
+    build.side_effect = lambda *args, **kwargs: _west_build_for_mcuboot(
+        *args, hex_output=False, **kwargs
+    )
+    with patch("esphome.components.zephyr._variant_hook", return_value=None):
+        assert run_compile(None, {})
+
+    assert Path(CORE.firmware_bin).is_file()
+    _upload_over_pyocd(build)
+    assert _west_flashes(build)

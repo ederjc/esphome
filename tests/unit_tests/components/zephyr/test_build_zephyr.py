@@ -318,7 +318,20 @@ _RUNNERS = [
 ]
 
 
-def _app(build_dir: Path, *images: str, mcuboot: bool = True) -> Path:
+_BOTH = ("zephyr.signed.hex", "zephyr.signed.bin")
+_CONFIRMED = ("zephyr.signed.confirmed.hex", "zephyr.signed.bin")
+
+
+def _app(
+    build_dir: Path,
+    images: tuple[str, ...],
+    runner_files: tuple[str, ...] = _BOTH,
+    *,
+    mcuboot: bool = True,
+    checked: bool = True,
+) -> Path:
+    """An app built for MCUboot or not, whose runners.yaml gives west flash
+    runner_files, with its signed images checked by the build or not."""
     app_dir = build_dir / "zephyr" / "zephyr"
     app_dir.mkdir(parents=True)
     (app_dir / ".config").write_text(
@@ -326,19 +339,36 @@ def _app(build_dir: Path, *images: str, mcuboot: bool = True) -> Path:
     )
     for name in ("zephyr.elf", "zephyr.hex", *images):
         (app_dir / name).write_text(name)
+    keys = {".hex": "hex_file", ".bin": "bin_file"}
+    files = "".join(f"  {keys[Path(f).suffix]}: {f}\n" for f in runner_files)
+    (app_dir / "runners.yaml").write_text(
+        f"runners:\n- pyocd\nconfig:\n  elf_file: zephyr.elf\n{files}"
+    )
+    if mcuboot and checked:
+        mark_signed_images_validated(app_dir)
     return app_dir
 
 
 @pytest.mark.parametrize("flash", _RUNNERS)
 @pytest.mark.parametrize(
-    "images",
-    [(), ("zephyr.signed.bin", "zephyr.signed.hex")],
-    ids=["none", "unchecked"],
+    ("images", "runner_files", "checked"),
+    [
+        pytest.param((), _BOTH, False, id="none"),
+        pytest.param(_BOTH, _BOTH, False, id="unchecked"),
+        # The runner would write zephyr.elf
+        pytest.param(_BOTH, (), True, id="no-signed-runner-file"),
+        pytest.param(("zephyr.signed.bin",), _BOTH, True, id="hex-missing"),
+        pytest.param(_BOTH, ("zephyr.hex", "zephyr.signed.bin"), True, id="unsigned"),
+    ],
 )
 def test_west_flash_refuses_mcuboot_apps_without_checked_images(
-    tmp_path: Path, flash: Any, images: tuple[str, ...]
+    tmp_path: Path,
+    flash: Any,
+    images: tuple[str, ...],
+    runner_files: tuple[str, ...],
+    checked: bool,
 ) -> None:
-    _app(tmp_path, *images)
+    _app(tmp_path, images, runner_files, checked=checked)
     with (
         patch("esphome.components.zephyr.build_zephyr.run_command_ok") as run,
         pytest.raises(EsphomeError, match="recompile before flashing"),
@@ -348,13 +378,38 @@ def test_west_flash_refuses_mcuboot_apps_without_checked_images(
 
 
 @pytest.mark.parametrize("flash", _RUNNERS)
-@pytest.mark.parametrize("mcuboot", [True, False])
-def test_west_flash_flashes_checked_mcuboot_apps_and_other_apps(
-    tmp_path: Path, flash: Any, mcuboot: bool
+def test_west_flash_refuses_a_signed_image_changed_after_the_checks(
+    tmp_path: Path, flash: Any
 ) -> None:
-    app_dir = _app(tmp_path, "zephyr.signed.bin", "zephyr.signed.hex", mcuboot=mcuboot)
-    if mcuboot:
-        mark_signed_images_validated(app_dir)
+    app_dir = _app(tmp_path, _CONFIRMED, _CONFIRMED)
+    (app_dir / "zephyr.signed.confirmed.hex").write_text("changed")
+    with (
+        patch("esphome.components.zephyr.build_zephyr.run_command_ok") as run,
+        pytest.raises(EsphomeError, match="recompile before flashing"),
+    ):
+        flash(tmp_path)
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize("flash", _RUNNERS)
+@pytest.mark.parametrize(
+    ("images", "runner_files", "mcuboot"),
+    [
+        pytest.param(_BOTH, _BOTH, True, id="hex-and-bin"),
+        # The default Zephyr ESP32-H2 build
+        pytest.param(("zephyr.signed.bin",), ("zephyr.signed.bin",), True, id="bin"),
+        pytest.param(_CONFIRMED, _CONFIRMED, True, id="confirmed-hex"),
+        pytest.param((), ("zephyr.hex",), False, id="no-mcuboot"),
+    ],
+)
+def test_west_flash_flashes_checked_mcuboot_apps_and_other_apps(
+    tmp_path: Path,
+    flash: Any,
+    images: tuple[str, ...],
+    runner_files: tuple[str, ...],
+    mcuboot: bool,
+) -> None:
+    _app(tmp_path, images, runner_files, mcuboot=mcuboot)
     with patch(
         "esphome.components.zephyr.build_zephyr.run_command_ok", return_value=True
     ) as run:

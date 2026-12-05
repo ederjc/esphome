@@ -834,14 +834,18 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _is_signed_artifact(name: str) -> bool:
+    return name == FACTORY_HEX or (
+        name.startswith("zephyr.signed") and name.endswith((".bin", ".hex"))
+    )
+
+
 def mark_signed_images_validated(app_dir: Path) -> None:
-    """Record the signed images and any factory HEX as having passed the checks."""
-    for name in SIGNED_IMAGES:
-        if not (app_dir / name).is_file():
-            raise EsphomeError(f"{app_dir / name} not found")
-    names = [*SIGNED_IMAGES]
-    if (app_dir / FACTORY_HEX).is_file():
-        names.append(FACTORY_HEX)
+    """Record every signed image the build wrote (BIN, HEX, confirmed or not) and
+    any factory HEX as having passed the checks."""
+    names = sorted(
+        path.name for path in app_dir.iterdir() if _is_signed_artifact(path.name)
+    )
     (app_dir / VALIDATED_IMAGES).write_text(
         json.dumps({name: _sha256(app_dir / name) for name in names}, indent=2),
         encoding="utf-8",
@@ -859,23 +863,47 @@ def validated_images(app_dir: Path) -> set[str]:
     return {
         name
         for name, digest in recorded.items()
-        if name in (*SIGNED_IMAGES, FACTORY_HEX)
+        if isinstance(name, str)
+        and _is_signed_artifact(name)
         and (app_dir / name).is_file()
         and _sha256(app_dir / name) == digest
     }
 
 
-def check_signed_images_validated(build_dir: Path) -> None:
-    """Fail before any flash of an MCUboot build without validated signed images.
+def _runner_images(app_dir: Path) -> list[str]:
+    """The HEX and BIN files the app's runners.yaml gives west flash runners.
 
-    A west flash runner falls back to the unsigned zephyr.hex or zephyr.elf, which
-    MCUboot refuses to boot, once the signed images are gone.
+    Zephyr's mcuboot.cmake points them at the signed images it writes, for
+    example zephyr.signed.confirmed.hex; a BIN-only build lists no HEX.
+    """
+    import yaml  # noqa: PLC0415
+
+    try:
+        runners = yaml.safe_load((app_dir / "runners.yaml").read_text(encoding="utf-8"))
+        config = runners["config"]
+        return [
+            Path(str(config[key])).name
+            for key in ("hex_file", "bin_file")
+            if config.get(key)
+        ]
+    except (OSError, yaml.YAMLError, KeyError, TypeError, AttributeError):
+        return []
+
+
+def check_signed_images_validated(build_dir: Path) -> None:
+    """Fail before any flash of an MCUboot build unless every image its runners.yaml
+    gives west flash passed the build checks.
+
+    A runner falls back to the unsigned zephyr.hex or zephyr.elf, which MCUboot
+    refuses to boot, once the signed images are gone.
     """
     app_dir = build_dir / "zephyr" / "zephyr"
-    if is_mcuboot_build(app_dir) and not set(SIGNED_IMAGES) <= validated_images(
-        app_dir
-    ):
+    if not is_mcuboot_build(app_dir):
+        return
+    images = _runner_images(app_dir)
+    if not images or not set(images) <= validated_images(app_dir):
         raise EsphomeError(
-            f"{app_dir} has no signed images that passed the build checks, and "
-            "MCUboot does not boot the unsigned app; recompile before flashing"
+            f"{app_dir} has no signed images that passed the build checks for "
+            "west flash, and MCUboot does not boot the unsigned app; recompile "
+            "before flashing"
         )

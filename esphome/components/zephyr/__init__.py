@@ -2119,12 +2119,9 @@ def upload_program(config: ConfigType, args, host: str) -> bool:
 
     if host == "PYOCD" or get_port_type(host) in (PortType.SERIAL, PortType.BOOTSEL):
         from .build_zephyr import check_bootloader_built
-        from .mcuboot import check_signed_images_validated
 
-        # Every non-OTA path writes the bootloader too, and an MCUboot app only
-        # signed and checked
+        # Every non-OTA path writes the bootloader too
         check_bootloader_built(CORE.relative_build_path(".west_build"))
-        check_signed_images_validated(CORE.relative_build_path(".west_build"))
 
     if host == "BOOTSEL":
         upload_bootsel = _family_hook("upload_bootsel")
