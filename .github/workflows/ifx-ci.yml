@@ -75,6 +75,7 @@ jobs:
                  tests/unit_tests/test_stacktrace.py
                  tests/unit_tests/test_download_types.py
                  tests/unit_tests/components/test_bmm350.py
+                 tests/unit_tests/components/test_zephyr_pwm.py
                  tests/component_tests/ble_device_base/test_hub_binding.py)
           if [[ -d tests/unit_tests/components/infineon ]]; then
             tests+=(tests/unit_tests/components/infineon)
@@ -123,6 +124,30 @@ jobs:
         run: |
           yamllint tests/components/infineon/test-bmi270.zephyr.yaml
           python -m esphome compile tests/components/infineon/test-bmi270.zephyr.yaml
+      - name: Compile the PSoC 6 SAR ADC fixture
+        if: steps.smoke.outputs.enabled == 'true'
+        run: |
+          yamllint tests/components/infineon/test-adc.zephyr.yaml
+          python -m esphome compile tests/components/infineon/test-adc.zephyr.yaml
+      - name: Compile the PSoC 6 TCPWM PWM fixture
+        if: steps.smoke.outputs.enabled == 'true'
+        shell: bash
+        run: |
+          ref='refs/tags/ifx-psoc6-v4.5.0-pwm.1^{}'
+          resolved=$(git ls-remote --exit-code https://github.com/ederjc/zephyr.git "$ref")
+          if [[ "$resolved" != "83220068a973b62dbafea24a186324fc75a42b75"$'\t'"$ref" ]]; then
+            echo "::error::The PWM Zephyr tag no longer points to the reviewed commit."
+            exit 1
+          fi
+          yamllint tests/components/infineon/test-pwm.zephyr.yaml
+          python -m esphome compile tests/components/infineon/test-pwm.zephyr.yaml
+      - name: Check PSoC 6 ADC and PWM pin ownership on the real devicetree
+        if: steps.smoke.outputs.enabled == 'true'
+        env:
+          ESPHOME_IFX_DEVICETREE_TESTS: "1"
+        run: >-
+          python -m pytest -q --no-cov
+          tests/unit_tests/components/zephyr/test_infineon_psoc6_devicetree.py
       - name: Compile the PSoC 6 RTC and Hibernate fixtures
         if: steps.smoke.outputs.enabled == 'true'
         shell: bash

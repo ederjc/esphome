@@ -703,10 +703,64 @@ async def to_code(config: ConfigType) -> None:
                 }};
             """
         )
+    elif CORE.using_zephyr and zephyr_variant_family_name() == "infineon_psoc6":
+        zephyr_add_prj_conf("ADC", True)
+        channel_reg = _psoc6_adc_devicetree(config[CONF_PIN][CONF_NUMBER])
+        io_index = _next_zephyr_io_channel_index()
+        zephyr_add_user("io-channels", f"<&adc0 {channel_reg}>")
+        adc_id = ID(
+            f"{config[CONF_ID]}_adc_channel", is_declaration=True, type=adc_dt_spec
+        )
+        rhs = cg.RawExpression(
+            f"ADC_DT_SPEC_GET_BY_IDX(DT_PATH(zephyr_user), {io_index})"
+        )
+        adc = cg.new_Pvariable(adc_id, rhs)
+        cg.add(var.set_adc_channel(adc))
     elif CORE.using_zephyr:
         raise EsphomeError(
             f"ADC is not yet implemented for Zephyr variant '{zephyr_variant_name()}'"
         )
+
+
+def _psoc6_adc_devicetree(pin_num: int) -> int:
+    """Add the PSoC 6 SAR channel node for pin_num and return its channel number.
+
+    adc_infineon.c (cyhal SAR) accepts only ADC_GAIN_1, ADC_REF_INTERNAL and 12
+    bits. zephyr,input-positive is the pin index on the SARMUX port; the channel
+    slot reuses it, so one pin always maps to one channel node.
+    """
+    channel_map = zephyr_variant().adc1_channel_map
+    if pin_num not in channel_map:
+        raise EsphomeError(
+            f"Pin {pin_num} is not a valid ADC pin on {zephyr_variant_name()}"
+        )
+    channel_reg = channel_map[pin_num]
+    from esphome.components.infineon.zephyr_variants.infineon_psoc6_family import (  # noqa: PLC0415
+        claim_board_pin,
+    )
+
+    claim_board_pin(pin_num, "ADC")
+    zephyr_add_overlay(
+        f"""
+            #include <zephyr/dt-bindings/adc/adc.h>
+
+            &adc0 {{
+                status = "okay";
+                #address-cells = <1>;
+                #size-cells = <0>;
+
+                channel@{channel_reg:x} {{
+                    reg = <{channel_reg}>;
+                    zephyr,gain = "ADC_GAIN_1";
+                    zephyr,reference = "ADC_REF_INTERNAL";
+                    zephyr,acquisition-time = <ADC_ACQ_TIME_DEFAULT>;
+                    zephyr,input-positive = <{channel_reg}>;
+                    zephyr,resolution = <12>;
+                }};
+            }};
+        """
+    )
+    return channel_reg
 
 
 FILTER_SOURCE_FILES = filter_source_files_from_platform(
@@ -724,6 +778,7 @@ FILTER_SOURCE_FILES = filter_source_files_from_platform(
         },
         "adc_sensor_zephyr.cpp": {
             PlatformFramework.ESP32_ZEPHYR,
+            PlatformFramework.INFINEON_ZEPHYR,
             PlatformFramework.NRF52_ZEPHYR,
             PlatformFramework.NRF_ZEPHYR,
             PlatformFramework.NXP_ZEPHYR,

@@ -1,6 +1,7 @@
 import asyncio
 from collections.abc import Callable
 import importlib
+import itertools
 import logging
 import os
 from pathlib import Path
@@ -73,12 +74,14 @@ from .const import (
     KEY_BOARD_ROOT,
     KEY_BOOT_LAYOUT,
     KEY_BOOTLOADER,
+    KEY_DEVICETREE_CHECKS,
     KEY_EXTRA_BUILD_FILES,
     KEY_KCONFIG,
     KEY_MODULE_OVERRIDES,
     KEY_MODULE_REQUESTS,
     KEY_OVERLAY,
     KEY_OVERLAY_BUILDER,
+    KEY_OVERLAY_BUILDER_LAST,
     KEY_PARTITION_REQUIREMENTS,
     KEY_PM_STATIC,
     KEY_PRJ_CONF,
@@ -100,7 +103,9 @@ from .const import (
 from .dts_lookup import (  # noqa: F401
     board_has_cpu_freq_pstates,
     board_has_pm_states,
+    get_app_edt,
     get_can_controller_labels,
+    get_enabled_pinmux_users,
     get_pinctrl_group_property,
     get_pinctrl_states,
     normalize_dts_label,
@@ -209,6 +214,10 @@ class ZephyrData(TypedDict):
     kconfig: str
     sysbuild: bool
     overlay_builder: list[Callable[[], str]]
+    # Run after overlay_builder, see zephyr_add_overlay_builder(last=True)
+    overlay_builder_last: list[Callable[[], str]]
+    # Run on the final application devicetree, see zephyr_add_devicetree_check()
+    devicetree_checks: list[Callable[[Any], None]]
     # CDC ACM port number -> components that use it
     cdc_acm_users: dict[int, list[CdcAcmUser]]
     # Add port 0 even when no component claims a port (see zephyr_require_cdc_acm())
@@ -287,6 +296,8 @@ def zephyr_set_core_data(config: ConfigType) -> None:
             "": "",
         },  # set empty to make sure that overlay is cleared after config change
         overlay_builder=[],
+        overlay_builder_last=[],
+        devicetree_checks=[],
         cdc_acm_users={},
         cdc_acm_required=False,
         extra_build_files={},
@@ -351,10 +362,25 @@ def zephyr_add_overlay(content: str, image: str = "") -> None:
     data[KEY_OVERLAY][image] += textwrap.dedent(content)
 
 
-def zephyr_add_overlay_builder(func: Callable[[], str]) -> None:
+def zephyr_add_overlay_builder(func: Callable[[], str], *, last: bool = False) -> None:
+    """Register func() to add its overlay text once code generation is complete.
+    A last builder runs after the others, so it can read the application
+    devicetree that their output completes (dts_lookup.get_app_edt())."""
     data = zephyr_data()
-    if func not in data[KEY_OVERLAY_BUILDER]:
-        data[KEY_OVERLAY_BUILDER].append(func)
+    builders = data[KEY_OVERLAY_BUILDER_LAST if last else KEY_OVERLAY_BUILDER]
+    if func not in builders:
+        builders.append(func)
+
+
+def zephyr_add_devicetree_check(func: Callable[[Any], None]) -> None:
+    """Register func(edt) to run once the overlay builders have run, on the
+    board devicetree merged with the complete application overlay (component
+    fragments, `framework: overlays: app:` and builder output, in Zephyr's
+    order, see dts_lookup.get_app_edt()). func raises EsphomeError when that
+    final devicetree breaks something its caller set up, e.g. a pin it took."""
+    checks = zephyr_data().setdefault(KEY_DEVICETREE_CHECKS, [])
+    if func not in checks:
+        checks.append(func)
 
 
 def add_extra_build_file(filename: str, path: Path) -> bool:
@@ -588,9 +614,16 @@ def _write_file_if_changed_or_remove_when_empty(path: Path, content: str) -> boo
 
 def copy_files() -> None:
     toolchain = CORE.using_toolchain_zephyr
-    for builder_func in zephyr_data()[KEY_OVERLAY_BUILDER]:
+    data = zephyr_data()
+    for builder_func in itertools.chain(
+        data[KEY_OVERLAY_BUILDER], data[KEY_OVERLAY_BUILDER_LAST]
+    ):
         overlay_contents = builder_func()
         zephyr_add_overlay(overlay_contents)
+    if checks := zephyr_data().get(KEY_DEVICETREE_CHECKS):
+        edt = get_app_edt()
+        for check in checks:
+            check(edt)
 
     changed = False
     written: set[Path] = set()

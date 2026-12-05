@@ -1,4 +1,4 @@
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 import contextlib
 import importlib
 import logging
@@ -24,12 +24,14 @@ from .board_revision import (
     resolve_revision,
 )
 from .const import (
+    KEY_BOARD,
     KEY_BOARD_DIR_CACHE,
     KEY_BOARD_EDT_CACHE,
     KEY_BOARD_ROOT,
     KEY_BOARD_YAML_CACHE,
     KEY_CPP_PATH,
     KEY_DTS_INCLUDE_PATHS,
+    KEY_OVERLAY,
     KEY_SHIELD_ROOT,
     KEY_SHIELDS,
     KEY_SNIPPET_ROOT,
@@ -192,6 +194,122 @@ def get_pinctrl_group_property(
             return None
         return prop.val
     return None
+
+
+def get_enabled_pinmux_users(board: str) -> list[tuple[tuple[str, ...], int]]:
+    """edt_pinmux_users() of board's devicetree."""
+    return edt_pinmux_users(_get_edt(board))
+
+
+def edt_pinmux_users(edt: Any) -> list[tuple[tuple[str, ...], int]]:
+    """Return (node labels, pinmux cell) for every `pinmux` value in the pinctrl
+    states of every enabled node of edt; an unlabeled node, which Zephyr
+    instantiates too, is identified by its path instead, e.g. ("/soc/pwm@1",).
+    The cell is the family's own encoding, which the caller decodes. Looks at
+    each state's conf node and its group children, since vendors put `pinmux`
+    on either."""
+    users: list[tuple[tuple[str, ...], int]] = []
+    for node in _iter_nodes(edt):
+        if node.status != "okay" or not node.pinctrls:
+            continue
+        names = tuple(node.labels) or (node.path,)
+        for pinctrl in node.pinctrls:
+            for conf_node in pinctrl.conf_nodes:
+                for holder in (conf_node, *conf_node.children.values()):
+                    prop = holder.props.get("pinmux")
+                    if prop is None:
+                        continue
+                    values = prop.val if isinstance(prop.val, list) else [prop.val]
+                    users.extend((names, value) for value in values)
+    return users
+
+
+def get_enabled_clock_consumers(board: str) -> set[str]:
+    """edt_clock_sources() of board's devicetree's enabled nodes."""
+    return set(edt_clock_sources(_get_edt(board)))
+
+
+def edt_clock_sources(edt: Any, enabled_only: bool = True) -> dict[str, set[str]]:
+    """Map the label of every node that a node's `clocks` property references,
+    i.e. every clock source that is assigned, to the first labels of the nodes
+    that reference it (only enabled ones with enabled_only)."""
+    sources: dict[str, set[str]] = {}
+    for node in _iter_nodes(edt):
+        if enabled_only and node.status != "okay":
+            continue
+        if (prop := node.props.get("clocks")) is None:
+            continue
+        entries = prop.val if isinstance(prop.val, list) else [prop.val]
+        for entry in entries:
+            # phandle-array entries carry the node as .controller, phandles are nodes
+            source = getattr(entry, "controller", entry)
+            if source is None:
+                continue
+            for label in source.labels:
+                sources.setdefault(label, set()).add(
+                    node.labels[0] if node.labels else node.path
+                )
+    return sources
+
+
+def edt_node(edt: Any, label: str) -> Any | None:
+    """The node of edt labeled label, or None."""
+    return next((node for node in _iter_nodes(edt) if label in node.labels), None)
+
+
+def _plain_value(value: Any) -> Any:
+    """An edtlib property value that compares across two parsed trees: nodes by
+    path, phandle-array entries by controller path and cells."""
+    if isinstance(value, list):
+        return tuple(_plain_value(item) for item in value)
+    if hasattr(value, "controller"):
+        return (value.controller.path, tuple(sorted(value.data.items())))
+    if hasattr(value, "path") and hasattr(value, "labels"):
+        return value.path
+    return value
+
+
+def _node_state(node: Any) -> tuple[str, dict[str, Any]]:
+    return node.status, {
+        name: _plain_value(prop.val) for name, prop in node.props.items()
+    }
+
+
+def get_labels_changed_from_board(board: str, edt: Any) -> set[str]:
+    """Return the labels of the nodes of edt, an application devicetree for
+    board (get_app_edt()), that board's own devicetree lacks or whose status or
+    properties differ from it. Compares the preprocessed trees, so macros and
+    #defines can't hide a node that an overlay uses."""
+    base = {node.path: _node_state(node) for node in _iter_nodes(_get_edt(board))}
+    return {
+        label
+        for node in _iter_nodes(edt)
+        if base.get(node.path) != _node_state(node)
+        for label in node.labels
+    }
+
+
+def get_app_edt(pending: str = "", label_stubs: Mapping[str, str] | None = None) -> Any:
+    """Return the board devicetree merged with the application overlay that code
+    generation has produced so far (component fragments, `framework: overlays:
+    app:`, then the output of the overlay builders that already ran), as Zephyr
+    merges app.overlay: after the board, revision and shield overlays, before
+    the snippets', and with app.overlay's directory as an include root.
+
+    pending is appended to that overlay: a builder's nodes whose labels earlier
+    overlays may reference (phandles and paths resolve after parsing).
+
+    label_stubs maps a label that a builder will define later to devicetree
+    source that defines it: the stub is appended, after the C preprocessor, only
+    if the preprocessed devicetree doesn't define that label itself, so that
+    references to it resolve without a duplicate label."""
+    zd = CORE.data[KEY_ZEPHYR]
+    overlay = zd[KEY_OVERLAY].get("", "")
+    if pending:
+        overlay = f"{overlay}\n{pending}"
+    return _get_edt(
+        zd[KEY_BOARD], overlay, CORE.relative_build_path("zephyr"), label_stubs
+    )
 
 
 def _get_aliased_node(
@@ -575,24 +693,50 @@ def _load_edtlib(zephyr_base: Path) -> ModuleType:
             sys.path.remove(str(bundled))
 
 
-def _get_edt(board: str) -> Any:
+def _get_edt(
+    board: str,
+    app_overlay: str = "",
+    app_overlay_dir: Path | None = None,
+    label_stubs: Mapping[str, str] | None = None,
+) -> Any:
     """Return a parsed, cached edtlib.EDT for board merged with its shields/
-    snippets overlays -- cached per (board, shields, snippets) so cpp only runs
-    once per unique combination per run. Raises EsphomeError when it can't be read."""
+    snippets overlays and app_overlay, the application overlay's source, which
+    includes files relative to app_overlay_dir -- cached per (board, shields,
+    snippets, app_overlay, app_overlay_dir) so cpp only runs once per unique
+    combination per run. Raises EsphomeError when it can't be read."""
     zd = CORE.data.get(KEY_ZEPHYR, {})
     shields: list[str] = zd.get(KEY_SHIELDS) or []
     snippets: list[str] = zd.get(KEY_SNIPPETS) or []
     # Revision is already embedded in `board` itself, but spelling it out keeps the
     # cache key's intent obvious and matches the other two selections' explicitness.
-    cache_key = (board, tuple(shields), tuple(snippets))
+    cache_key: tuple[str | tuple[str, ...], ...] = (
+        board,
+        tuple(shields),
+        tuple(snippets),
+    )
+    if app_overlay:
+        cache_key += (app_overlay, str(app_overlay_dir))
+    if label_stubs:
+        cache_key += (tuple(sorted(label_stubs.items())),)
 
     cache = CORE.data[KEY_ZEPHYR][KEY_BOARD_EDT_CACHE]
     if cache_key in cache:
         return cache[cache_key]
     try:
-        edt = _build_edt(board, get_zephyr_base(), shields, snippets)
+        edt = _build_edt(
+            board,
+            get_zephyr_base(),
+            shields,
+            snippets,
+            app_overlay,
+            app_overlay_dir,
+            label_stubs,
+        )
     except _DtsReadError as err:
-        raise EsphomeError(f"Can't read board '{board}''s devicetree: {err}") from err
+        merged = " merged with the application overlay" if app_overlay else ""
+        raise EsphomeError(
+            f"Can't read board '{board}''s devicetree{merged}: {err}"
+        ) from err
     cache[cache_key] = edt
     return edt
 
@@ -602,6 +746,17 @@ class _DtsReadError(Exception):
 
 
 _DEPRECATED_BOARD_RE: Final = re.compile(r"set\(\s*(\S+)_DEPRECATED\s+(\S+)\s*\)")
+# dtlib's string and label tokens: strings are matched so that their text is
+# skipped
+_DTS_LABEL_RE: Final = re.compile(
+    r'"(?:[^\\"]|\\.)*"|\b([a-zA-Z_][a-zA-Z0-9_]*):', re.ASCII
+)
+
+
+def _dts_labels(dts: str) -> set[str]:
+    """The labels that preprocessed devicetree source defines, on nodes,
+    properties or values."""
+    return {match[1] for match in _DTS_LABEL_RE.finditer(dts) if match[1]}
 
 
 def _undeprecate_board(zephyr_base: Path, board: str) -> str:
@@ -630,9 +785,18 @@ def _undeprecate_board(zephyr_base: Path, board: str) -> str:
 
 
 def _build_edt(
-    board: str, zephyr_base: Path, shields: list[str], snippets: list[str]
+    board: str,
+    zephyr_base: Path,
+    shields: list[str],
+    snippets: list[str],
+    app_overlay: str = "",
+    app_overlay_dir: Path | None = None,
+    label_stubs: Mapping[str, str] | None = None,
 ) -> Any:
-    """Parse board's devicetree with its revision/shield/snippet overlays."""
+    """Parse board's devicetree with its revision/shield overlays, app_overlay's
+    source and its snippet overlays, in that order: Zephyr applies app.overlay
+    (DTC_OVERLAY_FILE) before the snippets' EXTRA_DTC_OVERLAY_FILE. The
+    label_stubs whose label the preprocessed devicetree lacks are appended."""
     if not zephyr_base.is_dir():
         raise _DtsReadError(f"the Zephyr workspace {zephyr_base} is not installed")
     board = _undeprecate_board(zephyr_base, board)
@@ -695,6 +859,7 @@ def _build_edt(
             continue
         raw_files.extend(_shield_overlay_files(shield_dir, board))
 
+    snippet_files: list[Path] = []
     snippet_root = zd.get(KEY_SNIPPET_ROOT)
     snippet_search_roots = (
         [Path(snippet_root), zephyr_base] if snippet_root else [zephyr_base]
@@ -708,18 +873,30 @@ def _build_edt(
                 snippet,
             )
             continue
-        raw_files.extend(_snippet_overlay_files(snippet_dir, board))
+        snippet_files.extend(_snippet_overlay_files(snippet_dir, board))
 
     with tempfile.NamedTemporaryFile(
         suffix=".dts", mode="w", delete=False, encoding="utf-8"
     ) as f:
         f.write("\n".join(f'#include "{path}"' for path in raw_files))
+        if app_overlay:
+            f.write(f"\n{app_overlay}\n")
+        f.write("".join(f'\n#include "{path}"' for path in snippet_files))
         wrapper_path = Path(f.name)
 
+    # app.overlay's own #include "..." searches its directory first
+    include_dirs = [str(app_overlay_dir)] if app_overlay_dir else []
     try:
-        preprocessed = _preprocess_dts_file(wrapper_path, zephyr_base, [str(board_dir)])
+        preprocessed = _preprocess_dts_file(
+            wrapper_path, zephyr_base, [*include_dirs, str(board_dir)]
+        )
     finally:
         wrapper_path.unlink(missing_ok=True)
+    if label_stubs:
+        defined = _dts_labels(preprocessed)
+        preprocessed += "".join(
+            f"\n{stub}\n" for label, stub in label_stubs.items() if label not in defined
+        )
 
     with tempfile.NamedTemporaryFile(
         suffix=".dts", mode="w", delete=False, encoding="utf-8"
