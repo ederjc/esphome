@@ -77,6 +77,7 @@ jobs:
                  tests/unit_tests/components/test_logger.py
                  tests/unit_tests/components/test_logger_usb_cdc_tx.py
                  tests/unit_tests/test_ifx_usb_hil.py
+                 tests/unit_tests/test_ifx_radar_hil.py
                  tests/unit_tests/test_platform_hooks.py
                  tests/unit_tests/test_stacktrace.py
                  tests/unit_tests/test_download_types.py
@@ -202,6 +203,10 @@ jobs:
         run: python -m esphome compile ifx/sound-level-ci.yaml
       - name: Compile the BGT60TR13C acquisition (placeholder register list)
         run: python -m esphome compile tests/components/infineon_bgt60tr13c/test-acquisition.zephyr.yaml
+      - name: Compile the unattended synthetic radar fixture
+        run: |
+          yamllint ifx/fixtures/radar-selftest.yaml
+          python -m esphome compile ifx/fixtures/radar-selftest.yaml
       - name: Compile the PSoC 6 MCUboot OTA fixture
         if: steps.smoke.outputs.enabled == 'true'
         shell: bash

@@ -6,8 +6,8 @@ diagnostic fixture below. With a user-supplied list it configures the chip,
 starts frames and reads the FIFO. Acquisition is bench-verified on the
 CY8CKIT-062S2-AI: 10 IRQ-signalled frames at 1 Hz in `triggered` mode with
 0 discards. Optional vendor-independent range-motion processing is implemented
-but has only synthetic test coverage; physical distance/presence behavior is
-not yet verified.
+with synthetic FFT coverage and on-device publication/timeout verification.
+Physical target distance and detection sensitivity are not yet verified.
 
 ## Acquisition from a user-supplied register list
 
@@ -103,7 +103,9 @@ It detects inter-chirp motion, not stationary occupancy or micro-motion; it is
 not CFAR, multi-target tracking or calibrated metrology. The binary sensor is a
 motion-latched occupancy proxy and must not be interpreted as verified human
 presence. Synthetic tests cover FFT bin selection and static-clutter rejection;
-physical range, false-positive and timeout behavior remain hardware gates.
+physical range and real-target detection remain hardware gates. The unattended
+tests below qualify publication and timeout behavior using synthetic frames,
+not a controlled physical scene.
 
 On the reference kit with the public 1-RX test profile above, an 11-minute
 quiet-room run measured `range_motion` of 8.8–15.4 LSB (median 10.4, p95 12.2,
@@ -402,5 +404,39 @@ Linux HIL bench (octoprobe, A1 kit, Infineon public 1-RX settings kept private):
   tied to radar activity (suspected supply transient). Acquisition resumes
   after the reset. Tracked in
   [#38](https://github.com/ederjc/esphome/issues/38).
-- Physical target range and presence timeout remain unverified
+- Physical target range and real-target sensitivity remain unverified
   ([#13](https://github.com/ederjc/esphome/issues/13)).
+
+## Unattended verification without moving hardware
+
+The [radar HIL tests](hil/README.md#unattended-radar-tests) replace operator
+prompts with two separate evidence paths:
+
+1. **Synthetic processing on the PSoC 6:** a credential-free test-only adapter
+   generates 12-bit ADC chirps and runs the production FFT, publications and
+   scheduler. It tests three motion trials each at bins 6 and 12 (2.06457 m and
+   4.12914 m in the specified synthetic geometry), stronger stationary clutter,
+   timeout renewal, presence/distance clearing and 30 seconds without
+   reassertion. No SPI bus is created and no radar registers are written.
+2. **Live acquisition:** the separately supplied approved private profile runs
+   for 30 minutes. Sequential frame counts, sample geometry, readbacks, IRQ
+   activity, frame rate, discards, errors and resets are checked. Scene motion
+   is aggregate diagnostic information, not a software failure.
+
+The synthetic fixture passed on the kit on 2026-12-05: all six trials, observed
+expiry 5,000–5,001 ms and a 30,009 ms static post-expiry window. The approved
+core-smoke recovery image was restored and verified afterwards.
+
+The earlier powered-hub live retest also completed 30 minutes with 1,813 frames,
+zero discards/errors and no observed reset; see [#38](https://github.com/ederjc/esphome/issues/38).
+This improves power-path confidence but does not prove the electrical root cause.
+
+Neither test can certify physical range accuracy, target sensitivity or human
+presence. Those claims remain open in #13. For optional physical qualification,
+keep the approved profile unchanged and measure two target distances in the
+1–6 m window, at least two bins apart (for example 2 m and 4 m). At each distance,
+perform three movement trials and require an estimate within one nominal bin
+with motion presence on. Then stop/leave: verify clearing after five seconds
+(allow one frame of observation latency) and no reassertion for 30 seconds.
+That procedure still requires a controlled target; the synthetic test does
+not substitute for it.
