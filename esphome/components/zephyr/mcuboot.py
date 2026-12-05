@@ -11,7 +11,6 @@ time on every platform, not just Zephyr.
 """
 
 from collections.abc import Callable
-from itertools import pairwise
 import logging
 from pathlib import Path
 import shlex
@@ -373,7 +372,7 @@ def _read_slot_layout(
     if slot0 is None or slot1 is None:
         invalid("no slot0/slot1 partition")
         return None
-    flash = _flash_map_entry(slot0)[0] or slot0.parent.parent
+    flash = _nvm_node(slot0) or slot0.parent.parent
     erase = flash.props.get("erase-block-size")
     write = flash.props.get("write-block-size")
     if erase is None or write is None:
@@ -392,33 +391,50 @@ def _read_slot_layout(
     return layout
 
 
-def _flash_map_entry(node: Any) -> tuple[Any, int | None]:
-    """The flash device node and offset Zephyr's flash_map gives a partition node.
+def _nvm_node(node: Any) -> Any:
+    """The nearest soc-nv-flash ancestor of node, gen_defines.py's _NVM_DEVICE."""
+    node = node.parent
+    while node is not None and "soc-nv-flash" not in node.compats:
+        node = node.parent
+    return node
 
-    As flash_map_default.c and PARTITION_NODE_OFFSET(): a zephyr,mapped-partition
-    anywhere below a soc-nv-flash node, at its address minus the flash's; a child of
-    fixed-partitions at its own offset in the grandparent; a child of
-    fixed-subpartitions at the subpartitions' offset plus its own. (None, None) for
-    any other node.
+
+def _flash_map_entry(node: Any) -> tuple[Any, int | None]:
+    """The flash device node (fa_dev) and offset (fa_off) Zephyr's flash map gives a
+    partition node, or (None, None) if it has no flash-map entry.
+
+    As flash_map_default.c and its devicetree macros: a zephyr,mapped-partition
+    belongs to the parent of its nearest soc-nv-flash ancestor (the flash
+    controller), at its address minus that flash's. A child of fixed-partitions is
+    at its own offset; it belongs to the parent of its grandparent when that is a
+    soc-nv-flash node, otherwise to its grandparent. A child of fixed-subpartitions
+    adds the subpartitions' offset and goes one level further up. Both need an
+    okay parent node, and every entry an okay device.
     """
     if not node.regs:
         return None, None
     reg = node.regs[0]
-    if "zephyr,mapped-partition" in node.compats:
-        flash = node.parent
-        while flash is not None and "soc-nv-flash" not in flash.compats:
-            flash = flash.parent
-        if flash is None or not flash.regs:
-            return None, None
-        return flash, reg.addr - flash.regs[0].addr
     parent = node.parent
-    if parent is None or parent.parent is None:
+    if "zephyr,mapped-partition" in node.compats:
+        nvm = _nvm_node(node)
+        if node.status != "okay" or nvm is None or not nvm.regs:
+            return None, None
+        device, offset = nvm.parent, reg.addr - nvm.regs[0].addr
+    elif parent is not None and parent.status == "okay" and parent.parent is not None:
+        if "fixed-partitions" in parent.compats:
+            device, offset = parent.parent, reg.addr
+        elif "fixed-subpartitions" in parent.compats and parent.regs:
+            device = parent.parent.parent
+            offset = parent.regs[0].addr + reg.addr
+        else:
+            return None, None
+        if device is not None and "soc-nv-flash" in device.compats:
+            device = device.parent
+    else:
         return None, None
-    if "fixed-partitions" in parent.compats:
-        return parent.parent, reg.addr
-    if "fixed-subpartitions" in parent.compats and parent.regs:
-        return parent.parent.parent, parent.regs[0].addr + reg.addr
-    return None, None
+    if device is None or device.status != "okay":
+        return None, None
+    return device, offset
 
 
 def _check_flash_map(
@@ -429,28 +445,26 @@ def _check_flash_map(
     layout: dict[str, int | None],
     invalid: Callable[..., None],
 ) -> None:
-    """Slot offsets into layout, and fail unless every flash-map partition on the
-    slots' flash, wherever it sits in the devicetree, stays clear of every other.
+    """Slot offsets into layout, and fail unless the flash-map partitions on the
+    slots' flash device, wherever they sit in the devicetree, keep clear of the
+    slots and MCUboot and of each other.
 
-    MCUboot, the settings storage and anything else must not reach into a slot,
-    including the swap status in the slot trailers.
+    A partition may only overlap another by lying wholly inside it as one of its
+    devicetree descendants (an NVS area within storage_partition), and never in a
+    slot, whose trailers hold the swap status, or in MCUboot.
     """
-    if _flash_map_entry(slot0)[0] is not flash or not flash.regs:
+    device = _flash_map_entry(slot0)[0]
+    if device is None or not flash.regs:
         invalid("%s is not a partition of a flash device", slot0.path)
         return
-    if _flash_map_entry(slot1)[0] is not flash:
+    if _flash_map_entry(slot1)[0] is not device:
         invalid("both logical swap slots must be on the same flash device")
     flash_reg = flash.regs[0]
     layout["flash_base"] = flash_reg.addr
     regions: dict[str, tuple[int, int]] = {}
     for node in edt.nodes:
-        # flash_map takes okay mapped partitions and all children of okay
-        # fixed-partitions
-        owner = node if "zephyr,mapped-partition" in node.compats else node.parent
-        if owner is None or owner.status != "okay":
-            continue
-        device, offset = _flash_map_entry(node)
-        if device is flash and offset is not None:
+        node_device, offset = _flash_map_entry(node)
+        if node_device is device and offset is not None:
             regions[node.path] = (offset, offset + node.regs[0].size)
     settings = getattr(edt, "chosen_nodes", {}).get("zephyr,settings-partition")
     if settings is not None and _flash_map_entry(settings)[0] is None:
@@ -471,10 +485,17 @@ def _check_flash_map(
     for label in ("boot_partition", "storage_partition"):
         node = edt.label2node.get(label)
         layout[label] = regions.get(node.path) if node is not None else None
+    protected = {slot0.path, slot1.path}
+    if (boot := edt.label2node.get("boot_partition")) is not None:
+        protected.add(boot.path)
     ordered = sorted((*region, path) for path, region in regions.items())
-    for (_, end, path), (start, _, next_path) in pairwise(ordered):
-        if start < end:
-            invalid("%s and %s overlap", path, next_path)
+    for index, (_, end, path) in enumerate(ordered):
+        for other_start, other_end, other in ordered[index + 1 :]:
+            if other_start >= end:
+                break
+            nested = other_end <= end and other.startswith(f"{path}/")
+            if path in protected or other in protected or not nested:
+                invalid("%s and %s overlap", path, other)
 
 
 def _geometry_value(config: dict[str, str], symbol: str, default: int = 0) -> int:

@@ -207,23 +207,32 @@ def _partition(edt: _Edt, label: str, reg: _Reg) -> _Node:
 
 
 def _edt(flash_props: dict[str, int], scratch: bool = False) -> _Edt:
+    controller = _Node("/soc/flash-controller")
     flash = _Node(
-        "/soc/flash@0",
+        "/soc/flash-controller/flash@0",
         props={k: _Prop(v) for k, v in flash_props.items()},
+        parent=controller,
         compats=["soc-nv-flash"],
     )
+    controller.children = {"flash@0": flash}
     partitions = _Node(
-        "/soc/flash@0/partitions", parent=flash, compats=["fixed-partitions"]
+        "/soc/flash-controller/flash@0/partitions",
+        parent=flash,
+        compats=["fixed-partitions"],
     )
     labels = {
         f"slot{index}_partition": _Node(
-            f"/soc/flash@0/partitions/slot{index}", [_Reg(0xD0000)], parent=partitions
+            f"/soc/flash-controller/flash@0/partitions/slot{index}",
+            [_Reg(0xD0000)],
+            parent=partitions,
         )
         for index in (0, 1)
     }
     if scratch:
         labels["scratch_partition"] = _Node(
-            "/soc/flash@0/partitions/scratch", [_Reg(0x2000)], parent=partitions
+            "/soc/flash-controller/flash@0/partitions/scratch",
+            [_Reg(0x2000)],
+            parent=partitions,
         )
     partitions.children = dict(labels)
     flash.children = {"partitions": partitions}
@@ -583,7 +592,7 @@ def test_logical_offset_rejects_a_settings_partition_in_a_slot(tmp_path: Path) -
     _mcuboot_dir(tmp_path, _psoc6_logical_edt())
     uploader_edt = _psoc6_logical_edt()
     settings = _Node(
-        "/soc/flash@0/settings",
+        "/soc/flash-controller/flash@0/settings",
         [_Reg(0x4000, 0x101E8000)],
         parent=uploader_edt.label2node["slot1_partition"].parent,
         compats=["zephyr,mapped-partition"],
@@ -618,11 +627,49 @@ def _fixed_partition_in_a_second_table(edt: _Edt) -> None:
     _flash_child(edt, table, "log", regs=[_Reg(0x4000, 0x1E8000)])
 
 
+def _fixed_partition_under_the_controller(edt: _Edt) -> None:
+    """Zephyr maps this and the slots to one device, the flash controller."""
+    controller = edt.label2node["slot0_partition"].parent.parent.parent
+    table = _flash_child(edt, controller, "partitions", compats=["fixed-partitions"])
+    edt.chosen_nodes["zephyr,settings-partition"] = _flash_child(
+        edt, table, "settings", regs=[_Reg(0x4000, 0x1E8000)]
+    )
+
+
+def _nested_in(label: str, reg: _Reg, name: str = "nvs") -> Callable[[_Edt], None]:
+    def place(edt: _Edt) -> None:
+        edt.chosen_nodes["zephyr,settings-partition"] = _flash_child(
+            edt,
+            edt.label2node[label],
+            name,
+            regs=[reg],
+            compats=["zephyr,mapped-partition"],
+        )
+
+    return place
+
+
+def _sibling_inside_storage(edt: _Edt) -> None:
+    _partition(edt, "nvs_partition", _Reg(0x4000, 0x101F4000))
+
+
 @pytest.mark.parametrize(
     ("place", "message"),
     [
         (_settings_under_flash, "slot1.*settings.*overlap"),
         (_fixed_partition_in_a_second_table, "slot1.*extra/log.*overlap"),
+        (
+            _fixed_partition_under_the_controller,
+            "slot1.*controller/partitions.*overlap",
+        ),
+        # Nested partitions may not reach into a slot or out of their parent
+        (_nested_in("slot1_partition", _Reg(0x4000, 0x101E8000)), "slot1 and.*nvs"),
+        (_nested_in("boot_partition", _Reg(0x4000, 0x10000000)), "boot.*nvs.*overlap"),
+        (
+            _nested_in("storage_partition", _Reg(0x18000, 0x101E8000)),
+            "slot1 and .*storage_partition/nvs",
+        ),
+        (_sibling_inside_storage, "storage.*nvs_partition overlap"),
     ],
 )
 @pytest.mark.parametrize("tree", ["mcuboot", "zephyr"])
@@ -635,6 +682,17 @@ def test_logical_offset_finds_partitions_anywhere_on_the_flash(
     _mcuboot_dir(tmp_path, overlapping if tree == "mcuboot" else _psoc6_logical_edt())
     _uploader_config(tmp_path, _LOGICAL_APP, overlapping if tree == "zephyr" else None)
     with patch(_LOAD_EDTLIB), pytest.raises(EsphomeError, match=message):
+        check_mcuboot_swap_limit(tmp_path, image)
+
+
+def test_logical_offset_accepts_a_partition_nested_in_storage(tmp_path: Path) -> None:
+    """A settings area wholly inside its storage_partition parent is no overlap."""
+    image = _mcuboot_build(tmp_path, _LOGICAL_BOOT, 4096)
+    edt = _psoc6_logical_edt()
+    _nested_in("storage_partition", _Reg(0x4000, 0x101FC000))(edt)
+    _mcuboot_dir(tmp_path, edt)
+    _uploader_config(tmp_path, _LOGICAL_APP, edt)
+    with patch(_LOAD_EDTLIB):
         check_mcuboot_swap_limit(tmp_path, image)
 
 
