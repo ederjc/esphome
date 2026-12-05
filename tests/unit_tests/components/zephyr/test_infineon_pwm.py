@@ -25,6 +25,7 @@ from esphome.components.zephyr_pwm.output import (
     _psoc6_claim_pin,
     _psoc6_clock_div_range,
     _psoc6_free_dividers,
+    _psoc6_unused_dividers,
 )
 import esphome.config_validation as cv
 from esphome.const import (
@@ -487,31 +488,39 @@ def test_final_devicetree_that_changes_the_pwm_setup_is_rejected(
         copy_files()
 
 
-def test_dividers_come_from_the_application_devicetree(kit: SimpleNamespace) -> None:
+def _divider_15_changed(kit: SimpleNamespace) -> None:
     """`#define PWM_DIV(n) peri0_group0_16bit_##n` with `&PWM_DIV(15) {
     clock-div = <8>; };` hides divider 15 from a text search; the preprocessed
-    application devicetree shows it changed, so the PWM overlay takes 14."""
-    _allocate(P9_6)
+    application devicetree shows it changed."""
     kit.app.scc_order = [
         _divider_node(DIVIDERS[0], props={"clock-div": SimpleNamespace(val=8)})
         if node.labels[0] == DIVIDERS[0]
         else node
         for node in kit.scc_order
     ]
+
+
+def test_dividers_come_from_the_application_devicetree(kit: SimpleNamespace) -> None:
+    CORE.data.setdefault(KEY_CORE, {})[KEY_TARGET_PLATFORM] = "infineon"
+    CORE.config["infineon"] = {}
+    _divider_15_changed(kit)
+    _get_data().psoc6_conf = _pins(P9_6)
+    _psoc6_allocate_for_board()
+    assert _get_data().block_clocks == {0: ("peri0_group0_16bit_14", 1)}
     overlay = _overlay_pwm_psoc6(_get_data().pwm_blocks, LABELS)
     assert "clocks = <&peri0_group0_16bit_14>;" in overlay
     assert "peri0_group0_16bit_15" not in overlay
-    assert _get_data().block_clocks == {0: ("peri0_group0_16bit_14", 1)}
 
 
-def test_too_few_dividers_in_the_application_devicetree_is_rejected(
+def test_a_divider_taken_after_the_allocation_is_rejected(
     kit: SimpleNamespace,
 ) -> None:
+    """A fragment generated after to_code() fixed the allocation uses its divider."""
     _allocate(P9_6)
-    kit.app.scc_order = [
-        node for node in kit.scc_order if node.labels[0] not in DIVIDERS
-    ]
-    with pytest.raises(EsphomeError, match="leaves only 0 of"):
+    _divider_15_changed(kit)
+    with pytest.raises(
+        EsphomeError, match="clock divider 'peri0_group0_16bit_15', but it already"
+    ):
         _overlay_pwm_psoc6(_get_data().pwm_blocks, LABELS)
 
 
@@ -529,7 +538,7 @@ def test_validation_skips_the_app_overlay_dividers_without_reading_the_board(
         "&scb3 { clocks = <&peri0_group0_16bit_12>; };"
     )
     platform_conf = {"framework": {"overlays": {"app": app}}}
-    assert _psoc6_free_dividers(platform_conf, check_board=False) == [
+    assert _psoc6_free_dividers(platform_conf) == [
         label
         for label in DIVIDERS
         if label not in ("peri0_group0_16bit_15", "peri0_group0_16bit_12")
@@ -558,12 +567,12 @@ def test_code_generation_fails_without_a_free_divider(kit: SimpleNamespace) -> N
     )
     _get_data().psoc6_conf = _pins(P9_6)
     with pytest.raises(
-        EsphomeError, match="board devicetree or `framework: overlays: app:` uses"
+        EsphomeError, match="the board devicetree, an ESPHome component or"
     ):
         _psoc6_allocate_for_board()
 
 
-def test_free_dividers_skip_the_ones_the_board_uses(kit: SimpleNamespace) -> None:
+def test_unused_dividers_skip_the_assigned_ones(kit: SimpleNamespace) -> None:
     labeled = _divider_node
 
     divider_14 = labeled("peri0_group0_16bit_14")
@@ -594,4 +603,4 @@ def test_free_dividers_skip_the_ones_the_board_uses(kit: SimpleNamespace) -> Non
             },
         ),
     )
-    assert _psoc6_free_dividers({}, check_board=True) == DIVIDERS[2:]
+    assert _psoc6_unused_dividers(kit.app) == DIVIDERS[3:]

@@ -190,9 +190,9 @@ on P3.4) when `zephyr_ble_tracker:` or `zephyr_ble_server:` is configured, and
 P10.4/P10.5 with a `zephyr_dmic` microphone. A counter that the
 board devicetree enables as a legacy `infineon,counter` (`counterB_N`) is also
 an error. The allocation skips the counters whose `pwmB_N` or `tcpwmB_N` the
-`framework: overlays: app:` text names, so the overlay keeps them; when it
-configures one that a macro hides, code generation fails instead of taking the
-counter over. In the final devicetree, `pwmB_N` and `tcpwmB_N` must be enabled,
+`framework: overlays: app:` text names, or that the devicetree without the PWM
+overlay enables or changes from the board (also through a macro), so the
+overlay keeps them. In the final devicetree, `pwmB_N` and `tcpwmB_N` must be enabled,
 `pwmB_N` must keep the generated pinctrl (the pin only) and divider,
 `counterB_N` must be disabled, and the divider must be enabled with the
 chosen `clock-div` and no other enabled consumer. Otherwise compilation fails
@@ -219,20 +219,22 @@ run time. ESPHome never changes the ratio of an existing consumer:
 - Configuration validation runs before the Zephyr workspace is installed, so
   it only skips the dividers whose labels the `framework: overlays: app:` text
   mentions, and fails when the ratio ranges cannot be covered.
-- Code generation repeats the assignment without the dividers that the board
-  devicetree enables or assigns to an enabled node. This fixes the counters,
-  which the C++ code references.
-- The PWM overlay builder then picks the dividers from the application
-  devicetree generated so far (board, component fragments and the
-  preprocessed app overlay). It skips every divider that is enabled, assigned
-  to any node, or changed from the board, so `#define`s and macros cannot
-  hide one. With fewer free dividers than ratios, it shares ratios among
-  the free dividers (the counters stay), and fails only when that is
-  impossible. The final devicetree check above then confirms the result.
+- Code generation, before the C++ code references the counters, repeats the
+  assignment once on the devicetree without the PWM overlay: the board, the
+  component fragments generated so far and the preprocessed app overlay. It
+  uses the counters and dividers that this devicetree leaves alone. A divider
+  that is enabled, assigned to any node, or changed from the board is in use,
+  so `#define`s and macros cannot hide one. The counters are chosen for the
+  dividers that are really free, so with one free divider, P9.6 at 1 kHz,
+  P10.4 at 4 Hz and P6.0 at 7640 ns use `pwm1_1`, `pwm0_0` and `pwm1_8` at
+  ratio 2.
+- The PWM overlay builder checks that the devicetree without the PWM overlay,
+  now with every component fragment, still leaves those counters and dividers
+  alone, and fails otherwise. The final devicetree check above then confirms
+  the result.
 
-The builder reads that devicetree with its pinctrl nodes
-(`pwmB_N_default_custom`) already appended, so the app overlay may refer to
-them, for example from `aliases`.
+Both read that devicetree with pinctrl nodes `pwmB_N_default_custom` appended,
+so the app overlay may refer to them, for example from `aliases`.
 
 The ratios assume `clk_peri` = 100 MHz, as on `cy8ckit_062s2_ai`. The driver
 itself reads the real divider frequency. The counts follow the driver: PDL's

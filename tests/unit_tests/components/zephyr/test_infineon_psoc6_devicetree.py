@@ -101,16 +101,20 @@ def test_a_counter_the_app_overlay_configures_is_left_to_it(tmp_path: Path) -> N
     assert "clocks = <&peri0_group0_16bit_14>;" in generated
 
 
-def test_a_counter_the_app_overlay_configures_through_a_macro_is_rejected(
+def test_a_counter_the_app_overlay_configures_through_a_macro_is_left_to_it(
     tmp_path: Path,
 ) -> None:
     app = "#define T(n) tcpwm0_##n\n#define PWM0(n) pwm0_##n\n" + _APP_PWM0_0 % (
         "T(0)",
         "PWM0(0)",
     )
-    code, output, _ = _generate(tmp_path, "app-pwm-macro", app, _pwm(("P9.6", "1kHz")))
-    assert code != 0
-    assert "needs TCPWM counter 'pwm0_0'" in output, output
+    code, output, overlay = _generate(
+        tmp_path, "app-pwm-macro", app, _pwm(("P9.6", "1kHz"))
+    )
+    assert code == 0, output
+    generated = overlay.split("&peri0_group0_16bit_15 {", 1)[1]
+    assert "&pwm1_1 {" in generated
+    assert "&pwm0_0 {" not in generated
 
 
 def test_counters_share_the_one_divider_a_macro_leaves(tmp_path: Path) -> None:
@@ -126,6 +130,31 @@ def test_counters_share_the_one_divider_a_macro_leaves(tmp_path: Path) -> None:
     assert re.search(
         r"&peri0_group0_16bit_8 \{\s*status = \"okay\";\s*"
         r"clock-div = <382>;",
+        generated,
+    )
+
+
+def test_counters_are_chosen_for_the_one_divider_a_macro_leaves(
+    tmp_path: Path,
+) -> None:
+    """With one free divider, P10.4 takes TCPWM0 counter 0 and P9.6 and P6.0
+    16-bit counters, so that all three share ratio 2."""
+    app = _DIVIDER_MACRO + "".join(
+        f'&DIV({n}) {{ status = "okay"; clock-div = <2>; }};\n' for n in range(9, 16)
+    )
+    code, output, overlay = _generate(
+        tmp_path,
+        "one-divider-three-pins",
+        app,
+        _pwm(("P9.6", "1kHz"), ("P10.4", "4Hz"), ("P6.0", "130890Hz")),
+    )
+    assert code == 0, output
+    generated = overlay.split("&DIV(15)", 1)[1]
+    for label in ("pwm0_0", "pwm1_1", "pwm1_8"):
+        assert f"&{label} {{" in generated
+    assert generated.count("clocks = <&peri0_group0_16bit_8>;") == 3
+    assert re.search(
+        r"&peri0_group0_16bit_8 \{\s*status = \"okay\";\s*clock-div = <2>;",
         generated,
     )
 

@@ -25,7 +25,6 @@ from esphome.components.zephyr.dts_lookup import (
     edt_node,
     edt_pinmux_users,
     get_app_edt,
-    get_enabled_clock_consumers,
     get_labels_changed_from_board,
 )
 from esphome.components.zephyr.variants import PWMPinRoute
@@ -159,11 +158,9 @@ class ZephyrPWMData:
     pin_routes: dict[int, PWMPinRoute] = field(default_factory=dict)
     # Block id -> (clock divider node label, division ratio) on PSOC 6
     block_clocks: dict[int, tuple[str, int]] = field(default_factory=dict)
-    # PSOC 6: the zephyr_pwm configs, until to_code redoes the allocation
-    # without the dividers that the board devicetree uses
+    # PSOC 6: the zephyr_pwm configs, until to_code redoes the allocation on
+    # the devicetree
     psoc6_conf: list[ConfigType] | None = None
-    # PSOC 6: the zephyr_pwm configs, to share ratios among fewer dividers
-    psoc6_pins: list[ConfigType] = field(default_factory=list)
 
 
 def _get_data() -> ZephyrPWMData:
@@ -403,7 +400,7 @@ def _allocate_blocks() -> None:
         platform_conf = fv.full_config.get().get(CORE.target_platform) or {}
         pwm_blocks, _get_data().pin_routes, _get_data().block_clocks = _psoc6_allocate(
             zephyr_pwm_conf,
-            _psoc6_free_dividers(platform_conf, check_board=False),
+            _psoc6_free_dividers(platform_conf),
             _psoc6_reserved_counters(platform_conf),
         )
         _get_data().psoc6_conf = zephyr_pwm_conf
@@ -605,7 +602,6 @@ def _psoc6_allocate(
     )
     divider_for = dict(zip(sorted(set(divs.values())), dividers, strict=False))
     block_clocks = {block: (divider_for[div], div) for block, div in divs.items()}
-    _get_data().psoc6_pins = zephyr_pwm_conf
     return pwm_blocks, pin_routes, block_clocks
 
 
@@ -629,45 +625,86 @@ def _psoc6_reserved_counters(platform_conf: ConfigType) -> set[int]:
     }
 
 
-def _psoc6_free_dividers(platform_conf: ConfigType, check_board: bool) -> list[str]:
+def _psoc6_free_dividers(platform_conf: ConfigType) -> list[str]:
     """The variant's pwm_clock_dividers that the `framework: overlays: app:`
-    overlay does not mention and, with check_board, that the board devicetree
-    neither enables nor assigns to a node. This only sizes the allocation: the
-    PWM overlay builder picks the dividers from the final devicetree."""
+    overlay does not mention. This only sizes the validation's allocation, which
+    can't read the devicetree yet; _psoc6_allocate_for_board() redoes it."""
     app_overlay = _psoc6_app_overlay(platform_conf)
-    dividers = [
+    return [
         label
         for label in zephyr_variant().pwm_clock_dividers
         if not re.search(rf"\b{label}\b", app_overlay)
     ]
-    if not check_board:
-        return dividers
-    board = zephyr_data()[KEY_BOARD]
-    taken = get_enabled_clock_consumers(board)
+
+
+def _psoc6_unused_dividers(edt: Any) -> list[str]:
+    """The variant's pwm_clock_dividers that the application devicetree without
+    the PWM overlay (edt) leaves alone: not enabled, not referenced by any node's
+    `clocks` and as the board devicetree has it. Reading the preprocessed tree
+    means that macros in `framework: overlays: app:` can't hide a divider."""
+    changed = get_labels_changed_from_board(zephyr_data()[KEY_BOARD], edt)
+    referenced = edt_clock_sources(edt, enabled_only=False)
     return [
         label
-        for label in dividers
-        if label not in taken and not dts_node_enabled(board, label)
+        for label in zephyr_variant().pwm_clock_dividers
+        if label not in changed
+        and label not in referenced
+        and (node := edt_node(edt, label)) is not None
+        and node.status != "okay"
     ]
 
 
+def _psoc6_configured_counter(edt: Any, changed: set[str], label: str) -> str | None:
+    """pwmB_N's node or its tcpwmB_N parent if edt enables it or changes it from
+    the board, else None."""
+    for name in (label, label.replace("pwm", "tcpwm", 1)):
+        node = edt_node(edt, name)
+        if name in changed or (node is not None and node.status == "okay"):
+            return name
+    return None
+
+
+def _psoc6_pre_pwm_edt() -> Any:
+    """The application devicetree without the PWM overlay, as far as code
+    generation has produced it: the board, the component fragments so far and
+    `framework: overlays: app:`, which is appended at the end of code
+    generation. Placeholder nodes stand in for the PWM pinctrl nodes, so that
+    references from that overlay to their labels resolve."""
+    platform_conf = CORE.config[CORE.target_platform]
+    placeholders = "".join(
+        f"\n  {label}_default_custom: {label}_default_custom {{ pinmux = <0>; }};"
+        for label in _pwm_node_labels()
+    )
+    return get_app_edt(
+        f"{_psoc6_app_overlay(platform_conf)}\n&pinctrl {{{placeholders}\n}};"
+    )
+
+
 def _psoc6_allocate_for_board() -> None:
-    """Redo the PSOC 6 allocation once, at code generation, without the clock
-    dividers that the board devicetree uses."""
+    """Redo the PSOC 6 allocation once, at code generation, with the counters
+    and clock dividers that the devicetree without the PWM overlay leaves
+    alone, before to_code() fixes the counters in the generated C++."""
     data = _get_data()
     if (zephyr_pwm_conf := data.psoc6_conf) is None:
         return
     data.psoc6_conf = None
     platform_conf = CORE.config[CORE.target_platform]
-    dividers = _psoc6_free_dividers(platform_conf, True)
+    edt = _psoc6_pre_pwm_edt()
+    changed = get_labels_changed_from_board(zephyr_data()[KEY_BOARD], edt)
+    reserved = _psoc6_reserved_counters(platform_conf) | {
+        block
+        for block, label in enumerate(_pwm_node_labels())
+        if _psoc6_configured_counter(edt, changed, label)
+    }
     try:
         data.pwm_blocks, data.pin_routes, data.block_clocks = _psoc6_allocate(
-            zephyr_pwm_conf, dividers, _psoc6_reserved_counters(platform_conf)
+            zephyr_pwm_conf, _psoc6_unused_dividers(edt), reserved
         )
     except cv.Invalid as err:
         raise EsphomeError(
-            f"{err.msg} (the board devicetree or `framework: overlays: app:` uses "
-            "some of the PWM clock dividers)"
+            f"{err.msg} (the board devicetree, an ESPHome component or "
+            "`framework: overlays: app:` uses some of the PWM counters or clock "
+            "dividers)"
         ) from err
 
 
@@ -694,66 +731,29 @@ def _psoc6_claim_pin(label: str, pin: int) -> bool:
     return _get_data().pin_routes[pin].complementary
 
 
-def _psoc6_assign_dividers(edt: Any) -> None:
-    """Give each division ratio of the allocation a pwm_clock_divider that the
-    application devicetree so far (edt, everything but the PWM overlay) leaves
-    alone: not enabled, not referenced by any node's `clocks` and as the board
-    devicetree has it. Reading the preprocessed tree means that macros in
-    `framework: overlays: app:` can't hide a divider it uses."""
+def _psoc6_check_allocation_unused(edt: Any, labels: list[str]) -> None:
+    """Reject a counter or divider of the allocation that the application
+    devicetree without the PWM overlay (edt) configures after all, e.g. through
+    a component fragment generated after the allocation: the PWM overlay would
+    take it over."""
     data = _get_data()
     changed = get_labels_changed_from_board(zephyr_data()[KEY_BOARD], edt)
-    referenced = edt_clock_sources(edt, enabled_only=False)
-    free = [
-        label
-        for label in zephyr_variant().pwm_clock_dividers
-        if label not in changed
-        and label not in referenced
-        and (node := edt_node(edt, label)) is not None
-        and node.status != "okay"
-    ]
-    ratios = sorted({ratio for _divider, ratio in data.block_clocks.values()})
-    if len(ratios) > len(free):
-        # Share ratios among the free dividers; the counters stay as they are.
-        routes = {pin: (route,) for pin, route in data.pin_routes.items()}
-        try:
-            _blocks, _routes, divs = _allocate_blocks_routed(
-                data.psoc6_pins, routes, _psoc6_clock_div_range, len(free)
-            )
-        except cv.Invalid as err:
-            raise EsphomeError(
-                f"The zephyr_pwm pins need {len(ratios)} PWM clock dividers, but "
-                f"the application devicetree leaves only {len(free)} of "
-                f"{', '.join(zephyr_variant().pwm_clock_dividers)} unused (an "
-                "ESPHome component or `framework: overlays: app:` uses the "
-                "others); use fewer distinct frequencies"
-            ) from err
-        data.block_clocks = {block: ("", ratio) for block, ratio in divs.items()}
-        ratios = sorted(set(divs.values()))
-    divider_for = dict(zip(ratios, free, strict=False))
-    data.block_clocks = {
-        block: (divider_for[ratio], ratio)
-        for block, (_divider, ratio) in data.block_clocks.items()
-    }
-
-
-def _psoc6_check_counters_unused(edt: Any, labels: list[str]) -> None:
-    """Reject a counter of the allocation that the application devicetree so far
-    (edt, everything but the PWM overlay) enables or changes from the board,
-    e.g. a pwmB_N that `framework: overlays: app:` configures through a macro:
-    the PWM overlay would take it over."""
-    changed = get_labels_changed_from_board(zephyr_data()[KEY_BOARD], edt)
-    for block in _get_data().pwm_blocks:
+    unused = _psoc6_unused_dividers(edt)
+    for block in data.pwm_blocks:
         label = labels[block.id]
-        for name in (label, label.replace("pwm", "tcpwm", 1)):
-            node = edt_node(edt, name)
-            if name in changed or (node is not None and node.status == "okay"):
-                port, pin = divmod(block.pins[0], zephyr_variant().gpio_port_width)
-                raise EsphomeError(
-                    f"PWM pin P{port}.{pin} needs TCPWM counter '{label}', but "
-                    f"the application devicetree already configures '{name}' (an "
-                    "ESPHome component or `framework: overlays: app:`); remove "
-                    "that configuration or choose another PWM pin"
-                )
+        divider = data.block_clocks[block.id][0]
+        if name := _psoc6_configured_counter(edt, changed, label):
+            problem = f"TCPWM counter '{label}', but it already configures '{name}'"
+        elif divider not in unused:
+            problem = f"clock divider '{divider}', but it already uses it"
+        else:
+            continue
+        port, pin = divmod(block.pins[0], zephyr_variant().gpio_port_width)
+        raise EsphomeError(
+            f"PWM pin P{port}.{pin} needs {problem} in the application devicetree "
+            "(an ESPHome component or `framework: overlays: app:`); remove that "
+            "configuration or choose another PWM pin"
+        )
 
 
 def _psoc6_check_devicetree(edt: Any) -> None:
@@ -838,9 +838,7 @@ def _overlay_pwm_psoc6(pwm_blocks: list[PWMBlock], labels: list[str]) -> str:
         }};"""
     # The pinctrl nodes go in first, so that references from
     # `framework: overlays: app:` to their labels resolve.
-    edt = get_app_edt(f"{include}\n{pinctrl_part}")
-    _psoc6_check_counters_unused(edt, labels)
-    _psoc6_assign_dividers(edt)
+    _psoc6_check_allocation_unused(get_app_edt(f"{include}\n{pinctrl_part}"), labels)
     block_clocks = _get_data().block_clocks
     parts = [include]
     for block in pwm_blocks:
