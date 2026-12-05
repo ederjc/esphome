@@ -912,8 +912,8 @@ def test_verify_signed_images_needs_imgtool_and_the_key(tmp_path: Path) -> None:
         ("zephyr.signed.confirmed.hex", [(0x10020000, 32), (0x10107C00, 16)], "slot 0"),
         ("zephyr.signed.hex", [(0x10103FF8, 16)], "0x10103FF8-0x10104008"),
         ("zephyr.signed.hex", [(0x1001FFF0, 16)], "outside slot 0"),
-        ("zephyr.factory.hex", [(0x10000000, 16), (0x10104000, 16)], "MCUboot and"),
-        ("zephyr.factory.hex", [(0x0FFFFFF0, 16)], "MCUboot and slot 0"),
+        ("zephyr.factory.hex", [(0x10000000, 16), (0x10104000, 16)], "MCUboot or"),
+        ("zephyr.factory.hex", [(0x0FFFFFF0, 16)], "MCUboot or slot 0"),
     ],
 )
 def test_hex_images_writing_outside_their_partitions_are_never_recorded(
@@ -924,6 +924,31 @@ def test_hex_images_writing_outside_their_partitions_are_never_recorded(
     with psoc6_partitions(), pytest.raises(EsphomeError, match=message):
         mark_signed_images_validated(tmp_path)
     assert not (tmp_path / VALIDATED_IMAGES).exists()
+
+
+def test_a_factory_hex_writing_between_mcuboot_and_slot_0_is_never_recorded(
+    tmp_path: Path,
+) -> None:
+    """A partition (calibration data, say) in the gap belongs to neither."""
+    (tmp_path / "zephyr.factory.hex").write_text(
+        intel_hex((0x10000000, 16), (0x1001C000, 16), (0x10020000, 16))
+    )
+    partitions = ((0x10020000, 0x10104000), (0x10000000, 0x1001C000))
+    with (
+        patch.object(mcuboot, "_hex_partitions", return_value=partitions),
+        pytest.raises(EsphomeError, match="0x1001C000-0x1001C010, outside MCUboot"),
+    ):
+        mark_signed_images_validated(tmp_path)
+    assert not (tmp_path / VALIDATED_IMAGES).exists()
+
+
+def test_a_factory_hex_may_cross_from_mcuboot_into_an_adjacent_slot_0(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "zephyr.factory.hex").write_text(intel_hex((0x1001FFF8, 16)))
+    with psoc6_partitions():
+        mark_signed_images_validated(tmp_path)
+    assert validated_images(tmp_path) == {"zephyr.factory.hex"}
 
 
 def test_hex_images_inside_their_partitions_are_recorded(tmp_path: Path) -> None:

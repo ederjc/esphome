@@ -913,19 +913,30 @@ def _check_hex_placement(app_dir: Path, names: list[str]) -> None:
     slot0, boot = _hex_partitions(app_dir.parent)
     for name in names:
         if name == FACTORY_HEX:
-            if boot is None or boot[0] > slot0[0]:
-                raise EsphomeError(
-                    f"Cannot check {name}: no boot_partition before slot 0"
-                )
-            allowed, where = (boot[0], slot0[1]), "MCUboot and slot 0"
+            if boot is None:
+                raise EsphomeError(f"Cannot check {name}: no boot_partition")
+            allowed, where = _union([boot, slot0]), "MCUboot or slot 0"
         else:
-            allowed, where = slot0, "slot 0"
+            allowed, where = [slot0], "slot 0"
         for start, end in _hex_data_ranges(app_dir / name):
-            if start < allowed[0] or end > allowed[1]:
+            if not any(low <= start and end <= high for low, high in allowed):
+                spans = ", ".join(f"0x{low:08X}-0x{high:08X}" for low, high in allowed)
                 raise EsphomeError(
                     f"{app_dir / name} writes 0x{start:08X}-0x{end:08X}, outside "
-                    f"{where} (0x{allowed[0]:08X}-0x{allowed[1]:08X})"
+                    f"{where} ({spans})"
                 )
+
+
+def _union(ranges: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Ranges merged where they touch or overlap, but never across a gap, so a
+    partition between them stays outside."""
+    merged: list[tuple[int, int]] = []
+    for start, end in sorted(ranges):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
 
 
 def mark_signed_images_validated(app_dir: Path) -> None:
