@@ -1421,6 +1421,11 @@ def _app_ota_image(args: ArgsProtocol) -> Path:
     binary = CORE.firmware_bin
     if (file := getattr(args, "file", None)) is not None:
         binary = Path(file)
+    elif CORE.using_toolchain_zephyr:
+        from esphome.components.zephyr.mcuboot import check_ota_image_validated
+
+        # A build interrupted before its checks leaves an unchecked signed image
+        check_ota_image_validated(binary)
     ota_image = platform_hooks.get_platform_hook(CORE.target_platform, "ota_image")
     return ota_image(binary) if ota_image is not None else binary
 

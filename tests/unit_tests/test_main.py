@@ -118,6 +118,7 @@ from esphome.const import (
     PLATFORM_ESP32,
     PLATFORM_ESP8266,
     PLATFORM_HOST,
+    PLATFORM_INFINEON,
     PLATFORM_NRF52,
     PLATFORM_RP2,
     ErrorFormat,
@@ -2200,6 +2201,52 @@ def test_upload_program_ota_file_goes_through_the_ota_image_hook(
 
     mock_ota_image.assert_called_once_with(other)
     assert mock_run_ota.call_args.args[3] == image
+
+
+@pytest.mark.parametrize(
+    ("validated", "file", "sent"),
+    [
+        pytest.param(False, None, None, id="unchecked-build-output"),
+        pytest.param(True, None, "zephyr.signed.bin", id="checked-build-output"),
+        pytest.param(False, "external.bin", "external.bin", id="explicit-file"),
+    ],
+)
+def test_upload_program_ota_sends_only_a_checked_mcuboot_image(
+    mock_run_ota: Mock,
+    mock_get_port_type: Mock,
+    tmp_path: Path,
+    validated: bool,
+    file: str | None,
+    sent: str | None,
+) -> None:
+    """An interrupted Zephyr build leaves a signed BIN its checks never passed;
+    an explicit --file is the user's own choice."""
+    from esphome.components.zephyr.mcuboot import mark_signed_images_validated
+
+    setup_core(platform=PLATFORM_INFINEON, tmp_path=tmp_path)
+    CORE.toolchain = Toolchain.ZEPHYR
+    mock_get_port_type.return_value = "NETWORK"
+    mock_run_ota.return_value = (0, "192.168.1.100")
+    app_dir = CORE.firmware_bin.parent
+    app_dir.mkdir(parents=True)
+    (app_dir / ".config").write_text("CONFIG_BOOTLOADER_MCUBOOT=y\n")
+    CORE.firmware_bin.write_bytes(b"signed")
+    if validated:
+        mark_signed_images_validated(app_dir)
+    args = MockArgs(file=None if file is None else str(tmp_path / file))
+    config = {CONF_OTA: [{CONF_PLATFORM: CONF_ESPHOME, CONF_PORT: 4232}]}
+
+    with patch("esphome.platform_hooks.get_platform_hook", return_value=None):
+        if sent is None:
+            with pytest.raises(EsphomeError, match="recompile before uploading"):
+                upload_program(config, args, ["192.168.1.100"])
+        else:
+            assert upload_program(config, args, ["192.168.1.100"])[0] == 0
+
+    if sent is None:
+        mock_run_ota.assert_not_called()
+    else:
+        assert mock_run_ota.call_args.args[3].name == sent
 
 
 def test_upload_program_ota_partition_table_skips_the_ota_image_hook(
