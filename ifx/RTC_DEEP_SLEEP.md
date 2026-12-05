@@ -78,14 +78,23 @@ image at the orderly shutdown before Hibernate (`boot_is_good_on_shutdown`,
 default on), and without `safe_mode` the image confirms itself at boot.
 
 On hardware, the `test-rtc-deep-sleep` fixture with `bootloader: mcuboot`, a
-local development signing key and no `safe_mode` ran on `int.1`. MCUboot
-started on each of 9 boots and chose `Swap type: none` each time. All 7 timed
-wakes reported `Waking up from low power mode`, so the reset reason survives
-MCUboot. The RTC kept counting across each Hibernate and an XRES reset, and
-restarted from 2026-01-01 after power-off, as without MCUboot. Sleep to boot
-took 11.3–12.0 s for a 10 s `sleep_duration`, about 1 s longer than without
-MCUboot, which is plausibly MCUboot validating the image. `safe_mode` with
-MCUboot and Hibernate has not run on hardware.
+local development signing key and no `safe_mode` ran on `int.1`. All 9 boots
+captured in full (the first boot, 7 timed wakes and an XRES reset) logged
+`Starting bootloader`, and each MCUboot decision was `Swap type: none`. All 7
+timed wakes reported `Waking up from low power mode`, so the reset reason
+survives MCUboot. The RTC kept counting across each Hibernate and the XRES
+reset. After the DUT power was switched off and on, it restarted from
+2026-01-01, as without MCUboot.
+
+Host timestamps for a 10 s `sleep_duration`:
+
+| Interval | With MCUboot | Without MCUboot |
+| --- | --- | --- |
+| `Sleeping for` to `Starting bootloader` | 10.3–11.0 s | n/a |
+| `Starting bootloader` to `RTC deep sleep boot` | 1.0–1.25 s | n/a |
+| `Sleeping for` to `RTC deep sleep boot` | 11.3–12.0 s | 10.0–11.3 s |
+
+`safe_mode` with MCUboot and Hibernate has not run on hardware.
 
 ## RTC time: `zephyr_rtc`
 
@@ -342,10 +351,11 @@ recovery.
 5. **Wake.** Expect `Reset reason: Waking up from low power mode`, then
    `RTC deep sleep boot 2`. The RTC epoch should continue without returning to
    1767225600.
-6. **Timing.** Compare the host timestamp of the last log before Hibernate
-   with the first log after wake. Expect 10–11 s plus boot time. In the logs,
-   the RTC epoch difference over the same interval should match the host time
-   within ±1 s. Repeat for at least five cycles. Over the run, RTC drift
+6. **Timing.** Compare the host timestamp of `Sleeping for` with that of the
+   next `RTC deep sleep boot`. Expect 10–11.5 s without MCUboot and about
+   1 s more with it. Between the last `RTC epoch` sample before Hibernate and
+   the first one after wake, the epoch difference should match the host time
+   difference within ±1 s. Repeat for at least five cycles. Over the run, RTC drift
    against the host should stay within the WCO tolerance (about 20 ppm).
    No cycle may log `WCO is not running`, `Hibernate entry failed` or
    `Wakeup time passed before power-off`. A wake delay of minutes or more
