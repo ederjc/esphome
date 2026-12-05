@@ -70,6 +70,13 @@ def _schema(tmp_path: Path, advanced: dict, kconfig: dict | None = None) -> None
     zephyr_config_schema(config, VARIANT_MODULES, PLATFORM_INFINEON)
 
 
+def test_logger_accepts_usb_cdc_hardware_uart(tmp_path: Path) -> None:
+    from esphome.components.logger import uart_selection
+
+    _state(tmp_path, "none")
+    assert uart_selection("USB_CDC") == "USB_CDC"
+
+
 _MCUBOOT = {CONF_BOOTLOADER: BOOTLOADER_MCUBOOT}
 _DEV_KEY = {**_MCUBOOT, cy8c624a.CONF_INSECURE_DEVELOPMENT_KEY: True}
 

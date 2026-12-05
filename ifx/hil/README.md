@@ -38,8 +38,10 @@ The whole session holds an exclusive lock on
   (`04b4:f155`) and its serial port.
 - Power the board and make sure no other tool is using KitProg3 or its UART.
 
-The tests only use KitProg3 SWD and the UART console. They do not drive any
-external stimulus.
+USB tests also use the board's J2 CDC-ACM port. Power the DUT before connecting
+J2: its USB data lines can back-power an unpowered board. Keep the DUT powered
+until recovery is verified and J2 is disconnected. The tests do not drive the
+external GPIO harness.
 
 ## Running
 
@@ -76,6 +78,11 @@ The bench is still, indoors and at room temperature.
 | `test_pdm_stereo` | `ifx/pdm-stereo-ci.yaml` | `COMPLETE runs=3 validated_runs=3` |
 | `test_sound_level` | `ifx/sound-level-ci.yaml` | Per run and slot: ≥ 5 peak/RMS pairs, ≥ 1 finite pair, finite RMS −120 to 0 dBFS; only `NaN` while stopped |
 | `test_radar_spi_identity` | `tests/components/infineon/test-radar-spi.zephyr.yaml` | Five `CHIP_ID 0x000303` passes |
+| `test_usb_cdc_logger` | `tests/components/infineon/test-usb-cdc.zephyr.yaml` | Fresh boot marker, complete 182-byte payload and three heartbeats without TX loss notices |
+| `test_usb_cdc_echo_and_target_reset` | `tests/components/infineon/test-usb-cdc-echo.zephyr.yaml` | Byte-exact transfers and target-reset re-enumeration |
+| `test_usb_cdc_halt_and_bus_reset` | `tests/components/infineon/test-usb-cdc-echo.zephyr.yaml` | Both bulk endpoints halt/clear, post-clear echo and USB bus-reset recovery |
+| `test_usb_cdc_software_reconnect` | `ifx/usb-cdc-lifecycle.yaml` | Firmware disable/enable, new tty instance and byte-exact echo |
+| `test_usb_cdc_suspend_resume` | `tests/components/infineon/test-usb-cdc-echo.zephyr.yaml` | Actual runtime suspend/resume and byte-exact echo |
 
 The DPS368, BMI270 and BMM350 tests need at least five samples. Every test
 fails on an `[E]` console line.
@@ -90,3 +97,26 @@ The sound-level check follows the protocol in
 [README.zephyr.md](../../tests/components/sound_level/README.zephyr.md): it
 validates each `START`/`STOP` run separately, and after each `STOP` all four
 metrics must report `NaN` with no other value until the next `START`.
+
+## USB Requirements
+
+USB fixtures require the USBFS topic driver until its reviewed integration tag
+is published. A successful compile against a local worktree is not evidence
+that an unpublished tag can be fetched by CI.
+
+CDC enumeration waits for udev permissions and tracks tty instances, not fixed
+port numbers. Echo covers 1, 63, 64, 65, 255, 256 and 1024-byte payloads and
+rejects extra bytes. PDM and sound-level tests capture their complete transcripts
+over CDC; short logger heartbeats do not qualify these longer lines.
+
+Endpoint-control tests additionally require PyUSB and permission to claim the
+reserved USB device. They temporarily detach the CDC kernel interfaces and
+reattach them during cleanup. The Linux suspend test needs permission to write
+only that device's sysfs power settings. It saves and restores `power/control`
+and `power/autosuspend_delay_ms`, verifies both suspended and active states, and
+does not change the USB controller, networking, or DUT power. Run these tests
+with the required permissions; missing access is a test failure.
+
+Physical unplug/replug, remote wake, multiple CDC ports and USB OTA are outside
+this qualification. After recovery, disconnect J2 before following the
+tentacle's safe probe/DUT shutdown procedure and releasing the bench reservation.

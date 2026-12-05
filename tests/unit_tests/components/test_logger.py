@@ -2,6 +2,8 @@
 
 import subprocess
 import sys
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
@@ -92,3 +94,48 @@ def test_board_with_uart_console_defaults_to_uart0(
     CORE.data.setdefault(KEY_CORE, {})[KEY_TARGET_PLATFORM] = PLATFORM_NRF52
     set_nrf52_board(board)
     assert _nrf52_board_default_uart(given) == expected
+
+
+@pytest.mark.parametrize("family", ["infineon_psoc6", "nordic_nrf52", None])
+@pytest.mark.parametrize("logger_first", [False, True])
+def test_usb_cdc_irq_ownership(family: str | None, logger_first: bool) -> None:
+    """Only the new PSoC6 IRQ-owned logger excludes mcumgr on the same CDC port."""
+    from esphome.components.zephyr import zephyr_claim_cdc_acm
+    from esphome.components.zephyr.const import KEY_ZEPHYR
+    import esphome.config_validation as cv
+    from esphome.const import (
+        KEY_CORE,
+        KEY_TARGET_FRAMEWORK,
+        KEY_TARGET_PLATFORM,
+        PLATFORM_NRF,
+        Toolchain,
+    )
+    from esphome.core import CORE
+    from tests.unit_tests.components.zephyr.zephyr_state import empty_zephyr_data
+
+    CORE.data[KEY_CORE] = {
+        KEY_TARGET_PLATFORM: PLATFORM_NRF,
+        KEY_TARGET_FRAMEWORK: "zephyr",
+    }
+    CORE.toolchain = Toolchain.ZEPHYR
+    CORE.data[KEY_ZEPHYR] = empty_zephyr_data(variant="NRF52")
+    variant = SimpleNamespace(
+        family_module=None if family is None else SimpleNamespace(FAMILY=family)
+    )
+
+    def claim_logger() -> None:
+        logger._final_validate({"baud_rate": 115200, "hardware_uart": "USB_CDC"})
+
+    def claim_mcumgr() -> None:
+        zephyr_claim_cdc_acm(0, "zephyr_mcumgr", allow_write_only=True)
+
+    first, second = (
+        (claim_logger, claim_mcumgr) if logger_first else (claim_mcumgr, claim_logger)
+    )
+    with patch("esphome.components.zephyr.zephyr_variant", return_value=variant):
+        first()
+        if family == "infineon_psoc6":
+            with pytest.raises(cv.Invalid, match="used by both"):
+                second()
+        else:
+            second()

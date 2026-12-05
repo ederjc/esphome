@@ -17,7 +17,7 @@ Zephyr backend and mainline Zephyr (4.5.0 or later). The YAML platform is
 - See [ADC and PWM](ADC_PWM.md) for the SAR ADC pins and range and the
   TCPWM PWM outputs.
 - See [RTC, deep sleep and USB](RTC_DEEP_SLEEP.md) for the `zephyr_rtc` time
-  platform, Hibernate `deep_sleep`, the USB CDC-ACM gap and the console-only
+  platform, Hibernate `deep_sleep`, the USB CDC-ACM implementation and the console-only
   hardware test procedure.
 
 - See the [bounded stereo PDM implementation](zephyr-pdm-v1/README.md) for the
@@ -27,7 +27,7 @@ Zephyr backend and mainline Zephyr (4.5.0 or later). The YAML platform is
 
 ## Zephyr reference
 
-All fixtures pin the annotated Zephyr fork tag `ifx-psoc6-v4.5.0-int.1`
+Existing release fixtures pin the annotated Zephyr fork tag `ifx-psoc6-v4.5.0-int.1`
 (`9f7b86f7419`, on `ifx/v4.5.0`). It contains the feature tags `core.1`,
 `pdm.3`, `pwm.1`, `ota.2` and `rtc.1`, and the Bluetooth board change. The
 [fork CI](../.github/workflows/ifx-ci.yml) fails if the tag moves, and
@@ -38,6 +38,14 @@ and SCB fixtures still build separately. Use a tag, not a branch: ESPHome fetche
 only after `framework: refresh:` (one day by default). To move to a new
 integration tag, rerun the hardware gates on it and update the fixtures, the
 CI check and this section together.
+
+USB CDC and USB-logged PDM fixtures pin the annotated integration tag
+`ifx-psoc6-v4.5.0-int.2` (`3421d7c0d7721a3fe1ea1e53f4ceb3675d39e97e`).
+It adds the reviewed USBFS driver and board clocks to `int.1`. Fork CI checks
+both tags against their exact commits. The USBFS sources match the qualified
+HIL inputs apart from a comment spelling correction; logger, echo, target
+reset, software reconnect, endpoint halt/bus reset, suspend/resume and
+PDM/audio coexistence passed.
 
 ## Milestones
 

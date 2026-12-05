@@ -235,28 +235,37 @@ The `infineon` platform now sets `HAS_POWEROFF`,
   connect again after wake.
 - **Zigbee** does not apply; PSOC 6 has no Zigbee radio.
 
-## USB CDC-ACM: not available
+## USB CDC-ACM logger
 
-ESPHome's Zephyr `usb_cdc_acm` needs a USB device controller (UDC) driver and a
-devicetree node. Zephyr 4.5 has neither for PSOC 6:
+The board's J2 connector uses the PSoC 6 USBFS block. This opt-in logger
+requires the USBFS-capable integration tag `ifx-psoc6-v4.5.0-int.2`
+(`3421d7c0d7721a3fe1ea1e53f4ceb3675d39e97e`):
 
-- J2 connects the PSOC 6 USBFS block (full speed, dedicated USBDP/USBDM pins).
-- `infineon,usbhs` with `udc_dwc2` supports the DWC2 USBHS controller of
-  PSOC Edge (PSE84). The PSOC 6 USBFS is a different IP block.
-- `psoc6_02.dtsi` has no USB node. The `*-usb.dtsi` package files contain only
-  pin packages.
-- hal_infineon includes the PDL USBFS device driver (`cy_usbfs_dev_drv`), so a
-  new UDC shim could use it.
+```yaml
+logger:
+  hardware_uart: USB_CDC
+```
 
-USB CDC-ACM therefore needs three pieces:
+USB is opt-in. Leaving out `hardware_uart` preserves the board's existing
+UART0 logger, and other hardware UART selections are unchanged. USBFS is
+full-speed and currently supports the logger's single CDC-ACM port only; USB
+remote wake, multiple CDC ports and USB OTA are not supported. The host must
+connect to J2 to receive logs.
 
-1. A new `udc_infineon_usbfs` driver implementing the UDC API, with control,
-   bulk and interrupt endpoints, and suspend and resume.
-2. A USBFS node in `psoc6_02.dtsi` with its clocks, enabled on the board as
-   `zephyr_udc0`.
-3. In ESPHome, setting the family `USB_UART_TYPE` to `"CDC_ACM"`.
+Power the DUT before connecting J2. Verify recovery and disconnect J2 before
+turning the DUT off to avoid USB back-powering.
 
-That is a Zephyr driver project, not part of M3b. `USB_UART_TYPE` stays `None`.
+The USB clock uses HF3, separate from the HF1 PDM audio clock. Simultaneous
+USB logging uses a bounded, nonblocking IRQ-driven queue. A stalled host can
+fill it: whole messages are rejected and a loss notice appears when output
+recovers. This port owns the UART IRQ callback and cannot share it with mcumgr.
+Queued messages are not guaranteed to reach the host before an immediate reset.
+
+The polling CDC logger initially truncated PDM transcripts. With the IRQ-driven
+queue, hardware qualification passed a complete 182-byte log payload, stereo
+PDM's three validated runs and the sound-level fixture's three runs over CDC.
+See [#50](https://github.com/ederjc/esphome/issues/50) for the remaining
+integration and publication gates.
 
 ## Verification status
 
@@ -278,7 +287,10 @@ That is a Zephyr driver project, not part of M3b. `USB_UART_TYPE` stays `None`.
 | WDT stopped: sleeps longer than 6 s | yes | passed: 60 s silent Hibernate |
 | Rejected GPIO request keeps the wakeup (on-target ztest) | yes | needs a run |
 | Hibernate current | n/a | needs a measurement |
-| USB CDC-ACM | no (driver missing) | n/a |
+| USB CDC enumeration, echo and target-reset recovery | yes (topic branch) | passed; final integration pending |
+| USB endpoint halt/clear and bus-reset recovery | yes (topic branch) | passed; final integration pending |
+| USB software disconnect/reconnect and runtime suspend/resume | yes (topic branch) | passed; final integration pending |
+| USB CDC logger with PDM/sound level | yes (topic branch) | complete long line and three runs each passed; final integration pending |
 
 The hardware results are from ESPHome `149c181d4` with Zephyr `c7db6bab56c`
 ([evidence](https://github.com/ederjc/esphome/pull/41#issuecomment-7431519570)):

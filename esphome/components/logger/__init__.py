@@ -569,8 +569,16 @@ CONFIG_SCHEMA = cv.All(
 )
 
 
+def _uses_irq_usb_cdc() -> bool:
+    if not CORE.using_toolchain_zephyr:
+        return False
+    from esphome.components.zephyr import zephyr_variant
+
+    family = zephyr_variant().family_module
+    return family is not None and family.FAMILY == "infineon_psoc6"
+
+
 def _final_validate(config: ConfigType) -> None:
-    # Serial logging over USB CDC writes to CDC ACM port 0 with uart_poll_out()
     if (
         CORE.using_zephyr
         and config[CONF_BAUD_RATE] != 0
@@ -578,7 +586,8 @@ def _final_validate(config: ConfigType) -> None:
     ):
         from esphome.components.zephyr import zephyr_claim_cdc_acm
 
-        zephyr_claim_cdc_acm(0, "logger", write_only=True)
+        # PSoC6 owns the IRQ callback for bounded TX: USB mcumgr cannot share this port.
+        zephyr_claim_cdc_acm(0, "logger", write_only=not _uses_irq_usb_cdc())
     if CORE.is_libretiny and config[CONF_BAUD_RATE] != 0:
         _validate_libretiny_uart_pins(config[CONF_HARDWARE_UART])
 
@@ -923,6 +932,16 @@ async def _late_logger_init(config: ConfigType) -> None:
             # hardware -- nRF52840's native USB, not a standard Zephyr UART device
             # like esp32_h2/c6's USB_SERIAL_JTAG above.
             zephyr_add_prj_conf("UART_LINE_CTRL", True)
+            if _uses_irq_usb_cdc():
+                zephyr_add_prj_conf("UART_INTERRUPT_DRIVEN", True)
+                # The USB queue holds twice the configured message buffer size.
+                if 2 * config[CONF_TX_BUFFER_SIZE] > 32767:
+                    zephyr_add_prj_conf("RING_BUFFER_LARGE", True)
+                if config[CONF_LEVEL] != "NONE":
+                    zephyr_add_prj_conf("LOG_MODE_IMMEDIATE", True)
+                # The CDC driver's per-TX logs would feed back into its own TX queue.
+                # Zephyr's recursion guard only recognizes LOG_BACKEND_UART, not ours.
+                zephyr_add_prj_conf("USBD_CDC_ACM_LOG_LEVEL_OFF", True)
             cdc_label = zephyr_cdc_acm_label(0)
             # logger_zephyr.cpp's DEVICE_DT_GET_OR_NULL(DT_NODELABEL(...)) needs the
             # actual node label as a bare token at compile time -- it can't be reused
