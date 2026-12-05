@@ -131,6 +131,22 @@ def test_signing_key_misconfigurations(
         _schema(tmp_path, dict(advanced), kconfig)
 
 
+@pytest.mark.parametrize(
+    "kconfig",
+    [
+        {"MCUBOOT_GENERATE_CONFIRMED_IMAGE": True},
+        {"CONFIG_MCUBOOT_GENERATE_CONFIRMED_IMAGE": "y"},
+    ],
+)
+def test_confirmed_images_are_rejected(tmp_path: Path, kconfig: dict) -> None:
+    with pytest.raises(cv.Invalid, match="trailer into slot 1"):
+        _schema(tmp_path, dict(_DEV_KEY), kconfig)
+
+
+def test_confirmed_images_may_stay_disabled(tmp_path: Path) -> None:
+    _schema(tmp_path, dict(_DEV_KEY), {"MCUBOOT_GENERATE_CONFIRMED_IMAGE": False})
+
+
 def test_imgtool_args_without_a_key_are_accepted(tmp_path: Path) -> None:
     _schema(tmp_path, dict(_DEV_KEY), {"MCUBOOT_EXTRA_IMGTOOL_ARGS": "-cM58"})
 
@@ -188,6 +204,23 @@ def test_check_signing_key_needs_every_config(tmp_path: Path) -> None:
     (build / "mcuboot/zephyr/.config").unlink()
     with pytest.raises(EsphomeError, match="CONFIG_BOOT_SIGNATURE_KEY_FILE"):
         cy8c624a.check_signing_key(build, Path("/k/s.pem"))
+
+
+def test_post_build_rejects_a_confirmed_image_before_publishing(
+    tmp_path: Path,
+) -> None:
+    _state(tmp_path, BOOTLOADER_MCUBOOT)
+    CORE.build_path = tmp_path / "build"
+    CORE.config = {PLATFORM_INFINEON: {CONF_FRAMEWORK: {CONF_ADVANCED: dict(_DEV_KEY)}}}
+    app_config = CORE.build_path / ".west_build/zephyr/zephyr/.config"
+    app_config.parent.mkdir(parents=True)
+    app_config.write_text("CONFIG_MCUBOOT_GENERATE_CONFIRMED_IMAGE=y\n")
+    with (
+        patch.object(cy8c624a, "write_factory_hex") as write_factory_hex,
+        pytest.raises(EsphomeError, match="trailer into slot 1"),
+    ):
+        cy8c624a.post_build(Path("python"), {})
+    write_factory_hex.assert_not_called()
 
 
 def test_without_mcuboot_the_app_owns_the_flash(tmp_path: Path) -> None:

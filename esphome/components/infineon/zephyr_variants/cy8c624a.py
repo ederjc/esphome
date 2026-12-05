@@ -339,6 +339,11 @@ def _validate_signing_key(framework: ConfigType, bootloader: str) -> None:
                 _validate_imgtool_args(
                     str(item), [CONF_FRAMEWORK, CONF_KCONFIG_OPTIONS, *option_path]
                 )
+            if symbol == _CONFIRMED_IMAGE_KCONFIG and _kconfig_enabled(item):
+                raise cv.Invalid(
+                    _CONFIRMED_IMAGE_ERROR,
+                    [CONF_FRAMEWORK, CONF_KCONFIG_OPTIONS, *option_path],
+                )
     if key is not None and insecure:
         raise cv.Invalid(
             f"'{CONF_SIGNING_KEY}' and '{CONF_INSECURE_DEVELOPMENT_KEY}' exclude each "
@@ -361,6 +366,20 @@ def _validate_signing_key(framework: ConfigType, bootloader: str) -> None:
             "for a production device.",
             CONF_INSECURE_DEVELOPMENT_KEY,
         )
+
+
+# imgtool pads a confirmed image to slot 1's larger size, so its trailer lands in
+# slot 1 when flashed
+_CONFIRMED_IMAGE_KCONFIG = "MCUBOOT_GENERATE_CONFIRMED_IMAGE"
+_CONFIRMED_IMAGE_ERROR = (
+    f"{_CONFIRMED_IMAGE_KCONFIG} is not supported on the CY8C624A: its padded "
+    "image would write its trailer into slot 1. ESPHome confirms the running image "
+    "itself."
+)
+
+
+def _kconfig_enabled(value: object) -> bool:
+    return value is not False and str(value).strip().lower() not in ("n", "false", "0")
 
 
 def _validate_imgtool_args(value: str, path: list[str]) -> None:
@@ -482,6 +501,9 @@ def post_build(python_bin: Path, west_env: dict) -> None:
         return
     build_dir = CORE.relative_build_path(".west_build")
     advanced = CORE.config[PLATFORM_INFINEON][CONF_FRAMEWORK][CONF_ADVANCED]
+    app_config = build_dir / "zephyr" / "zephyr" / ".config"
+    if _kconfig_string(app_config, f"CONFIG_{_CONFIRMED_IMAGE_KCONFIG}") == "y":
+        raise EsphomeError(_CONFIRMED_IMAGE_ERROR)
     key = check_signing_key(build_dir, advanced.get(CONF_SIGNING_KEY))
     verify_signed_images(build_dir, key, python_bin, west_env)
     write_factory_hex(build_dir, python_bin, west_env)
