@@ -971,9 +971,11 @@
 #endif
 
 // Emitted by deep_sleep/__init__.py on Zephyr RTOS variants whose RTC alarm wakes the
-// chip from sys_poweroff() (ZephyrVariant.poweroff_rtc_wake).
+// chip from sys_poweroff() (ZephyrVariant.poweroff_rtc_compatible), with that compatible as a
+// devicetree macro token.
 #ifdef USE_ZEPHYR_VARIANT_FAMILY_INFINEON_PSOC6
 #define USE_DEEP_SLEEP_ZEPHYR_RTC_WAKE
+#define DEEP_SLEEP_ZEPHYR_RTC_COMPAT infineon_rtc
 #endif
 
 // Emitted by zephyr/__init__.py for Zephyr RTOS variants with a watchdog, unless

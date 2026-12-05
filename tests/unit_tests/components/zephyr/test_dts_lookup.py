@@ -40,6 +40,7 @@ from esphome.components.zephyr.dts_lookup import (
     get_pinctrl_states,
     get_rng_node_label,
     get_rtc_node_label,
+    get_rtc_wakeup_problem,
     get_spi_controller_labels,
     get_uart_controller_labels,
     get_watchdog_node_label,
@@ -2203,3 +2204,47 @@ def test_find_node_label_by_compat_can_skip_disabled_nodes(
         )
         == expected
     )
+
+
+def _psoc6_rtc(**props: object) -> _FakeNode:
+    return _FakeNode(
+        labels=["rtc0"],
+        aliases=["rtc"],
+        compats=["infineon,rtc"],
+        props={name: _FakeProp(val) for name, val in props.items()},
+    )
+
+
+def test_get_rtc_wakeup_problem_accepts_a_wakeup_source_rtc(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    CORE.data[KEY_ZEPHYR] = empty_zephyr_data()
+    nodes = [_psoc6_rtc(**{"wakeup-source": True})]
+    monkeypatch.setattr(dts_lookup, "_get_edt", lambda board: _FakeEdt(nodes))
+    assert get_rtc_wakeup_problem("some_board", "infineon,rtc") is None
+
+
+@pytest.mark.parametrize(
+    ("node", "problem"),
+    [
+        # edtlib lists a declared boolean property as False when the node lacks it
+        (_psoc6_rtc(**{"wakeup-source": False}), "'rtc0' lacks the wakeup-source"),
+        (_psoc6_rtc(), "'rtc0' lacks the wakeup-source"),
+        (
+            _FakeNode(
+                labels=["ext_rtc"],
+                aliases=["rtc"],
+                compats=["nxp,pcf8563"],
+                props={"wakeup-source": _FakeProp(True)},
+            ),
+            "'ext_rtc' is no 'infineon,rtc' RTC",
+        ),
+        (_FakeNode(labels=["uart0"]), "describes no real-time clock"),
+    ],
+)
+def test_get_rtc_wakeup_problem_names_why_the_rtc_cannot_wake_the_chip(
+    monkeypatch: pytest.MonkeyPatch, node: _FakeNode, problem: str
+) -> None:
+    CORE.data[KEY_ZEPHYR] = empty_zephyr_data()
+    monkeypatch.setattr(dts_lookup, "_get_edt", lambda board: _FakeEdt([node]))
+    assert problem in (get_rtc_wakeup_problem("some_board", "infineon,rtc") or "")

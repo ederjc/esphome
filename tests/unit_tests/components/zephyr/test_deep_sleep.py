@@ -10,10 +10,11 @@ from esphome.components.deep_sleep import _zephyr_to_code, validate_pin_number
 from esphome.components.zephyr.const import KEY_ZEPHYR
 import esphome.config_validation as cv
 from esphome.const import CONF_NUMBER, KEY_CORE, KEY_TARGET_PLATFORM, Platform
-from esphome.core import CORE
+from esphome.core import CORE, EsphomeError
 from tests.unit_tests.components.zephyr.zephyr_state import empty_zephyr_data
 
 _LOOKUP = "esphome.components.zephyr.dts_lookup.get_rtc_node_label"
+_WAKEUP = "esphome.components.zephyr.dts_lookup.get_rtc_wakeup_problem"
 
 
 def _prj_conf(name: str) -> tuple[bool, bool] | None:
@@ -42,21 +43,50 @@ def test_deep_sleep_psoc6_rejects_other_wakeup_pins() -> None:
         validate_pin_number({CONF_NUMBER: 42})
 
 
+def _define_value(name: str) -> str | None:
+    return next(
+        (str(define.value) for define in CORE.defines if define.name == name), None
+    )
+
+
 def test_deep_sleep_psoc6_wakes_from_poweroff_with_the_rtc() -> None:
     CORE.data[KEY_ZEPHYR] = empty_zephyr_data(variant="CY8C624A")
-    with patch(_LOOKUP, return_value=("rtc0", True)):
+    with (
+        patch(_LOOKUP, return_value=("rtc0", True)),
+        patch(_WAKEUP, return_value=None) as wakeup,
+    ):
         _zephyr_to_code()
+    wakeup.assert_called_once_with("some_board", "infineon,rtc")
     assert _prj_conf("POWEROFF") == (True, True)
     assert _prj_conf("RTC") == (True, True)
     assert _prj_conf("RTC_ALARM") == (True, True)
     assert _defined("USE_DEEP_SLEEP_ZEPHYR_RTC_WAKE")
+    # The firmware's BUILD_ASSERT checks the final devicetree for this compatible
+    assert _define_value("DEEP_SLEEP_ZEPHYR_RTC_COMPAT") == "infineon_rtc"
+
+
+def test_deep_sleep_psoc6_rejects_an_rtc_that_cannot_wake_the_chip() -> None:
+    CORE.data[KEY_ZEPHYR] = empty_zephyr_data(variant="CY8C624A")
+    with (
+        patch(_LOOKUP, return_value=("rtc0", True)),
+        patch(_WAKEUP, return_value="'rtc0' lacks the wakeup-source property"),
+        pytest.raises(
+            EsphomeError,
+            match="deep_sleep wakes the chip from power-off with an RTC alarm, "
+            "but in the devicetree of board 'some_board' 'rtc0' lacks the "
+            "wakeup-source property",
+        ),
+    ):
+        _zephyr_to_code()
+    assert not _defined("USE_DEEP_SLEEP_ZEPHYR_RTC_WAKE")
 
 
 def test_deep_sleep_without_rtc_wake_keeps_the_in_ram_wait() -> None:
     CORE.data[KEY_ZEPHYR] = empty_zephyr_data(variant="NRF54L15")
-    with patch(_LOOKUP) as lookup:
+    with patch(_LOOKUP) as lookup, patch(_WAKEUP) as wakeup:
         _zephyr_to_code()
     lookup.assert_not_called()
+    wakeup.assert_not_called()
     assert _prj_conf("POWEROFF") == (True, True)
     assert _prj_conf("RTC_ALARM") is None
     assert not _defined("USE_DEEP_SLEEP_ZEPHYR_RTC_WAKE")

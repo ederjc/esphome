@@ -1,3 +1,5 @@
+import re
+
 from esphome import automation, core, pins
 import esphome.codegen as cg
 from esphome.components import esp32, time
@@ -19,7 +21,7 @@ from esphome.components.esp32 import (
 )
 from esphome.components.zephyr import (
     zephyr_add_prj_conf,
-    zephyr_require_rtc,
+    zephyr_require_rtc_wakeup,
     zephyr_variant,
     zephyr_variant_family_name,
     zephyr_variant_name,
@@ -523,13 +525,16 @@ def _zephyr_to_code() -> None:
     if "zigbee" in CORE.loaded_integrations:
         return
     zephyr_add_prj_conf("POWEROFF", True)
-    if CORE.using_toolchain_zephyr and variant_value(
-        zephyr_variant(), "poweroff_rtc_wake"
-    ):
+    compatible = variant_value(zephyr_variant(), "poweroff_rtc_compatible")
+    if CORE.using_toolchain_zephyr and compatible:
         # A sleep_duration powers off too, and an RTC alarm wakes the chip
-        zephyr_require_rtc("deep_sleep")
-        zephyr_add_prj_conf("RTC_ALARM", True)
+        zephyr_require_rtc_wakeup("deep_sleep", compatible)
         cg.add_define("USE_DEEP_SLEEP_ZEPHYR_RTC_WAKE")
+        # The devicetree macro token of the compatible, checked by a BUILD_ASSERT
+        cg.add_define(
+            "DEEP_SLEEP_ZEPHYR_RTC_COMPAT",
+            cg.RawExpression(re.sub(r"[^a-z0-9]", "_", compatible.lower())),
+        )
 
 
 DEEP_SLEEP_ACTION_SCHEMA = cv.Schema(

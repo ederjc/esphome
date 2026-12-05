@@ -194,22 +194,22 @@ def get_pinctrl_group_property(
     return None
 
 
-def _get_aliased_node_label(
+def _get_aliased_node(
     board: str, alias: str, binding_dir: str
-) -> tuple[str | None, bool]:
-    """``(label, already_working)``: the node `alias` names, even if disabled, or
-    else a node whose binding is in Zephyr's bindings/<binding_dir>/ folder, enabled
-    ones first. already_working is True when the aliased node is enabled."""
+) -> tuple[Any | None, bool]:
+    """``(node, already_working)``: the node `alias` names, even if disabled, or
+    else a labelled node whose binding is in Zephyr's bindings/<binding_dir>/ folder,
+    enabled ones first. already_working is True when the aliased node is enabled."""
     edt = _get_edt(board)
     aliased = None
     for node in _iter_nodes(edt):
         if alias in node.aliases:
             if node.status == "okay":
-                return (node.labels[0] if node.labels else None), True
+                return node, True
             aliased = node
     # The board's own choice, though disabled, before any guess
     if aliased is not None and aliased.labels:
-        return aliased.labels[0], False
+        return aliased, False
     candidates = [
         node
         for node in _iter_nodes(edt)
@@ -219,7 +219,16 @@ def _get_aliased_node_label(
     ]
     # Enabled ones first; sort() keeps devicetree order otherwise
     candidates.sort(key=lambda node: node.status != "okay")
-    return (candidates[0].labels[0], False) if candidates else (None, False)
+    return (candidates[0], False) if candidates else (None, False)
+
+
+def _get_aliased_node_label(
+    board: str, alias: str, binding_dir: str
+) -> tuple[str | None, bool]:
+    """``(label, already_working)`` of the node _get_aliased_node() finds."""
+    node, already_working = _get_aliased_node(board, alias, binding_dir)
+    label = node.labels[0] if node is not None and node.labels else None
+    return label, already_working
 
 
 def get_watchdog_node_label(board: str) -> tuple[str | None, bool]:
@@ -232,6 +241,22 @@ def get_rtc_node_label(board: str) -> tuple[str | None, bool]:
     """``(label, already_working)`` for the board's real-time clock, see
     _get_aliased_node_label(); ESPHome uses the rtc alias."""
     return _get_aliased_node_label(board, "rtc", "rtc")
+
+
+def get_rtc_wakeup_problem(board: str, compatible: str) -> str | None:
+    """Why the board's real-time clock (the node get_rtc_node_label() names) cannot
+    wake the chip from sys_poweroff(), or None when it is a `compatible` node with
+    the wakeup-source property."""
+    node, _ = _get_aliased_node(board, "rtc", "rtc")
+    if node is None:
+        return "the devicetree describes no real-time clock"
+    name = f"'{node.labels[0]}'" if node.labels else "the rtc alias target"
+    if compatible not in node.compats:
+        return f"{name} is no '{compatible}' RTC"
+    prop = node.props.get("wakeup-source")
+    if prop is None or not prop.val:
+        return f"{name} lacks the wakeup-source property"
+    return None
 
 
 def resolve_zephyr_bus(

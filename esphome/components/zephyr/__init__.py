@@ -1123,6 +1123,22 @@ def zephyr_require_rtc(feature: str) -> None:
     zephyr_add_prj_conf("RTC", True)
 
 
+def zephyr_require_rtc_wakeup(feature: str, compatible: str) -> None:
+    """zephyr_require_rtc() with alarms, raising unless that RTC's alarm wakes the
+    chip from sys_poweroff(): a `compatible` node with the wakeup-source property.
+    This reads the board devicetree; the firmware checks the final one again."""
+    zephyr_require_rtc(feature)
+    from .dts_lookup import get_rtc_wakeup_problem
+
+    board = zephyr_data()[KEY_BOARD]
+    if (problem := get_rtc_wakeup_problem(board, compatible)) is not None:
+        raise EsphomeError(
+            f"{feature} wakes the chip from power-off with an RTC alarm, but in the "
+            f"devicetree of board '{board}' {problem}"
+        )
+    zephyr_add_prj_conf("RTC_ALARM", True)
+
+
 @coroutine_with_priority(CoroPriority.FINAL)
 async def _modules_to_code(config: ConfigType) -> None:
     # Runs at the lowest priority so every component has already requested its own

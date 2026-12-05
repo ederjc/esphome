@@ -46,6 +46,9 @@ static bool wakeable_delay_feed_wdt(uint32_t ms) {
 
 #ifdef USE_DEEP_SLEEP_ZEPHYR_RTC_WAKE
 BUILD_ASSERT(DT_NODE_HAS_STATUS_OKAY(DT_ALIAS(rtc)), "deep_sleep needs an enabled devicetree node with the rtc alias");
+BUILD_ASSERT(DT_NODE_HAS_COMPAT(DT_ALIAS(rtc), DEEP_SLEEP_ZEPHYR_RTC_COMPAT) &&
+                 DT_PROP_OR(DT_ALIAS(rtc), wakeup_source, 0),
+             "deep_sleep needs the rtc alias to name the RTC that wakes the chip from power-off, with wakeup-source");
 
 static const struct device *const RTC_DEV = DEVICE_DT_GET(DT_ALIAS(rtc));
 static constexpr uint16_t RTC_WAKE_ALARM_ID = 0;
