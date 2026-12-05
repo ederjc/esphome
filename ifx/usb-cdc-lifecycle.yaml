@@ -1,0 +1,21 @@
+packages:
+  echo: !include ../tests/components/infineon/test-usb-cdc-echo.zephyr.yaml
+
+esphome:
+  name: psoc6-usb-cdc-lifecycle
+  includes:
+    - usb_cdc_lifecycle.h
+  on_boot:
+    then:
+      - script.execute: usb_lifecycle
+
+script:
+  - id: usb_lifecycle
+    then:
+      - delay: 10s
+      - if:
+          condition:
+            lambda: return usb_cdc_set_enabled(false);
+          then:
+            - delay: 2s
+            - lambda: usb_cdc_set_enabled(true);

@@ -1,0 +1,41 @@
+infineon:
+  variant: CY8C624A
+  board: cy8ckit_062s2_ai
+  framework:
+    source:
+      type: git
+      url: https://github.com/ederjc/zephyr.git
+      ref: ifx-psoc6-v4.5.0-int.2
+
+esphome:
+  name: psoc6-usb-cdc-echo
+  on_boot:
+    then:
+      - logger.log: "USB CDC echo ready"
+
+logger:
+
+usb_cdc_acm:
+  interfaces:
+    - id: usb_echo
+
+interval:
+  - interval: 2s
+    then:
+      - logger.log: "USB CDC echo heartbeat"
+  - interval: 1ms
+    then:
+      - lambda: |-
+          uint8_t bytes[64];
+          size_t bytes_available = id(usb_echo).available();
+          while (bytes_available > 0) {
+            size_t count = bytes_available;
+            if (count > sizeof(bytes)) {
+              count = sizeof(bytes);
+            }
+            if (!id(usb_echo).read_array(bytes, count)) {
+              return;
+            }
+            id(usb_echo).write_array(bytes, count);
+            bytes_available = id(usb_echo).available();
+          }

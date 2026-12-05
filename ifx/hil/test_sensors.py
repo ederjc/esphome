@@ -11,6 +11,7 @@ import math
 import re
 
 from .bench import Bench, Capture
+from .usb import boot_and_capture as usb_boot_and_capture
 
 NUM = r"(-?\d+(?:\.\d+)?)"
 SAMPLES = 5
@@ -112,8 +113,8 @@ def test_pdm_stereo(bench: Bench, build, evidence) -> None:
     def done(c: Capture) -> bool:
         return any("COMPLETE" in line or "INCOMPLETE" in line for line in c.lines)
 
-    capture = bench.boot_and_capture(
-        image, "BOOT stereo PDMv1 aggregate-only bench", 60, done
+    capture = usb_boot_and_capture(
+        bench, image, "BOOT stereo PDMv1 aggregate-only bench", 60, done
     )
     evidence(
         image,
@@ -219,8 +220,8 @@ def test_sound_level(bench: Bench, build, evidence) -> None:
     def done(c: Capture) -> bool:
         return c.count("COMPLETE runs=3") == 1
 
-    capture = bench.boot_and_capture(
-        image, "BOOT sound_level aggregate-only bench", 60, done
+    capture = usb_boot_and_capture(
+        bench, image, "BOOT sound_level aggregate-only bench", 60, done
     )
     runs, problems = _sound_level_runs(capture.lines)
     evidence(

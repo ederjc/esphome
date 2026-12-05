@@ -2521,6 +2521,17 @@ def test_zephyr_cdc_acm_label(
         assert zephyr_cdc_acm_label(port) == expected
 
 
+@pytest.mark.parametrize("logging_off", [False, True])
+def test_zephyr_cdc_acm_ports_respect_logging_off(logging_off: bool) -> None:
+    with _zephyr_cdc_core(None):
+        zephyr_claim_cdc_acm(0, "logger")
+        if logging_off:
+            zephyr_add_prj_conf("USBD_CDC_ACM_LOG_LEVEL_OFF", True)
+        _zephyr_toolchain_cdc_acm_add_ports()
+    prj_conf = CORE.data[KEY_ZEPHYR]["prj_conf"][""]
+    assert ("CONFIG_USBD_CDC_ACM_LOG_LEVEL_WRN" in prj_conf) is not logging_off
+
+
 def test_zephyr_cdc_acm_ports_reuse_board_node() -> None:
     """Port 0 is the board's node; only port 1 is merged into the devicetree."""
     with _zephyr_cdc_core("board_cdc_acm_uart"):
