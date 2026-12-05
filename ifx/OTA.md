@@ -74,6 +74,13 @@ validation and names the development key after the build. The CI fixture
 [`ota-ci.yaml`](ota-ci.yaml) uses it; never flash such a build to a device
 that should reject test images.
 
+`MCUBOOT_GENERATE_CONFIRMED_IMAGE` is rejected at validation, and a build
+whose app `.config` still enables it fails before anything is recorded. The
+pinned imgtool pads a confirmed image to the size of the larger slot 1
+(0xE8000), so flashing `zephyr.signed.confirmed.hex` would write its trailer
+at 0x10107C00 and 0x10107FF0, inside slot 1. ESPHome confirms the running
+image itself (see [Confirmation and rollback](#confirmation-and-rollback)).
+
 ## Downloads
 
 MCUboot does not boot the unsigned `zephyr.hex`, so MCUboot builds, as
@@ -88,7 +95,11 @@ A build that fails a slot, signing or key check deletes its signed images
 and the factory HEX, so nothing that failed a check can be downloaded,
 flashed or uploaded. A build that passes records the SHA-256 of every signed
 image it wrote (`zephyr.signed*.bin` and `.hex`, including confirmed images)
-and of the factory HEX in `esphome-validated.json` next to the app.
+and of the factory HEX in `esphome-validated.json` next to the app. Before
+recording, it reads every one of those HEX files: a signed HEX may only
+write into slot 0 and the factory HEX only into MCUboot's partition and
+slot 0, at the addresses the app's devicetree gives them. A HEX that writes
+anywhere else, or that cannot be read, fails the build like any other check.
 
 - Every `west flash` runner ESPHome starts refuses an MCUboot build unless the
   HEX and BIN files the app's `runners.yaml` names are signed and match that
@@ -100,6 +111,14 @@ and of the factory HEX in `esphome-validated.json` next to the app.
 
 Recompile to flash or upload again. The PSoC 6 build itself still needs both
 signed images, which it verifies and merges into the factory HEX.
+
+Known gaps, accepted for now:
+
+- UF2 files a runner may name (`uf2_file` in `runners.yaml`) are not checked
+  against the record. No PSoC 6 runner uses UF2.
+- Uploads with mcumgr (SMP over BLE or UDP) do not go through ESPHome and
+  do not check the record. Upload only the `zephyr.signed.bin` of a build
+  that passed.
 
 ## Confirmation and rollback
 
