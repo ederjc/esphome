@@ -61,7 +61,7 @@ the matching options. Use `-k` to select tests.
 
 Each run writes to its own `<UTC time>-<short revision>` directory under
 `--hil-report`. A test's report is written after teardown and contains the test
-ID, the Git revision and dirty flag, the setup, call and teardown outcomes, the
+ID, the starting Git revision and dirty flag, the setup, call and teardown outcomes, the
 image SHA-256, value ranges and the recovery result. It contains no console
 log. Keep reports from
 images that contain credentials private.
@@ -97,6 +97,54 @@ The sound-level check follows the protocol in
 [README.zephyr.md](../../tests/components/sound_level/README.zephyr.md): it
 validates each `START`/`STOP` run separately, and after each `STOP` all four
 metrics must report `NaN` with no other value until the next `START`.
+
+## Unattended radar tests
+
+No person, moving target or external stimulus is needed:
+
+```bash
+# Include the usual --hil/OpenOCD/KitProg/recovery/build/report arguments above.
+.venv/bin/python -m pytest ifx/hil/test_radar.py --hil \
+  -k synthetic <bench-arguments>
+
+# Separately run real acquisition with your already-approved private profile.
+.venv/bin/python -m pytest ifx/hil/test_radar.py --hil \
+  -k live --radar-live-config /private/radar/bench-radar.yaml <bench-arguments>
+```
+
+| Test | Input | Pass criteria | Does not prove |
+| --- | --- | --- | --- |
+| `test_radar_synthetic` | Committed `ifx/fixtures/radar-selftest.yaml`; synthetic 12-bit ADC frames | Three trials each at bins corresponding to 2.06457 m and 4.12914 m, static-clutter rejection, actual presence/distance publications, timer renewal, expiry at 5–6 s, and no reassertion during 30 s of static frames | RF propagation, calibrated range, detection of people |
+| `test_radar_live` | Explicitly approved private YAML | 30 minutes of sequential 2,048-sample frames, verified register readback, IRQ activity, steady-state 0.85–1.15 Hz, zero discards/errors/reboots | Known-distance accuracy or target sensitivity |
+
+The synthetic fixture compiles production radar code but creates no hardware
+radar instance or SPI bus. Its test-only subclass bypasses hardware setup and
+feeds the production FFT, then uses production entity publication and the real
+ESPHome scheduler. Sensor callbacks and device timestamps independently expose
+the state changes; a completion marker alone cannot pass the test.
+
+The live configuration must use `esphome.name: psoc6-radar-bench`, the approved
+triggered 1 Hz, 128-sample/16-chirp/one-RX profile, interrupt acquisition and
+per-frame DEBUG logging. It must emit `BGT60TR13C acquisition boot` at startup.
+The existing private bench fixture meets these requirements. Keep licensed
+register tables and any raw logs private. **Never flash the public acquisition
+compile fixture's placeholder register table.** Without `--radar-live-config`,
+the live test skips before acquiring hardware.
+
+Unexpected live-scene motion is reported, not a test failure: software cannot
+guarantee an empty room. `radar_bench` presence and range-motion publications
+are included as aggregate scene observations when supplied by the private
+fixture. No automatic threshold tuning or target motion is performed.
+
+JSON evidence labels synthetic processing and live acquisition separately and
+sets `physical_range_tested: false` for both. Physical range accuracy and
+real-target detection remain open in [#13](https://github.com/ederjc/esphome/issues/13).
+The optional measured-target procedure in [BGT60TR13C.md](../BGT60TR13C.md)
+is still necessary to qualify those claims.
+
+The harness restores recovery after each test. The bench operator/automation
+must also follow the octoprobe shutdown sequence: safe probe pins, relays open,
+probe held in reset, DUT off, then release the reservation.
 
 ## USB Requirements
 

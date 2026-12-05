@@ -43,11 +43,24 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=REPO / "build" / "ifx-hil" / "report",
         help="Directory for sanitized JSON evidence",
     )
+    group.addoption(
+        "--radar-live-config",
+        type=Path,
+        help="Approved private 1 Hz/2048-sample radar YAML named psoc6-radar-bench",
+    )
 
 
 def pytest_collection_modifyitems(
     config: pytest.Config, items: list[pytest.Item]
 ) -> None:
+    if config.getoption("--radar-live-config") is None:
+        for item in items:
+            if item.name == "test_radar_live":
+                item.add_marker(
+                    pytest.mark.skip(
+                        reason="live radar requires an explicitly approved private profile"
+                    )
+                )
     if config.getoption("--hil"):
         return
     skip = pytest.mark.skip(reason="hardware test; pass --hil to run")
@@ -183,6 +196,11 @@ def build(pytestconfig: pytest.Config):
 def evidence(request: pytest.FixtureRequest, report_dir: Path):
     """Record sanitized aggregate evidence; written after teardown with outcomes."""
     record = request.node.stash.setdefault(EVIDENCE, {})
+    # Capture provenance before the build/test, not a potentially newer checkout at teardown.
+    record.setdefault("revision", _git("rev-parse", "HEAD"))
+    record.setdefault(
+        "dirty", bool(_git("status", "--porcelain", "--untracked-files=no"))
+    )
 
     def _record(image: Path, **results) -> None:
         record.update(image_sha256=sha256(image), **results)
