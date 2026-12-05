@@ -33,9 +33,11 @@ def _conf(*values: int, in_group: bool = False) -> SimpleNamespace:
     return SimpleNamespace(props=props, children={})
 
 
-def _node(labels: list[str], *confs: SimpleNamespace, status: str = "okay"):
+def _node(
+    labels: list[str], *confs: SimpleNamespace, status: str = "okay", path: str = ""
+):
     pinctrls = [SimpleNamespace(conf_nodes=[conf]) for conf in confs]
-    return SimpleNamespace(labels=labels, status=status, pinctrls=pinctrls)
+    return SimpleNamespace(labels=labels, status=status, pinctrls=pinctrls, path=path)
 
 
 @pytest.fixture
@@ -68,6 +70,7 @@ def test_enabled_pinmux_users_reads_conf_nodes_and_groups(
             _node(["uart0"], _conf(1, 2)),
             _node(["spi0"], _conf(3, in_group=True)),
             _node(["i2c0"], _conf(4), status="disabled"),
+            _node([], _conf(5), path="/soc/pwm@1"),
         ]
     )
     monkeypatch.setattr(dts_lookup, "_get_edt", lambda board: edt)
@@ -75,7 +78,21 @@ def test_enabled_pinmux_users_reads_conf_nodes_and_groups(
         (("uart0",), 1),
         (("uart0",), 2),
         (("spi0",), 3),
+        (("/soc/pwm@1",), 5),
     ]
+
+
+def test_an_unlabeled_board_node_is_disabled_by_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    CORE.data[KEY_ZEPHYR] = empty_zephyr_data(variant="CY8C624A")
+    CORE.config = {}
+    edt = SimpleNamespace(
+        scc_order=[_node([], _conf(_pinmux(10, 1, 18)), path="/soc/uart@1")]
+    )
+    monkeypatch.setattr(dts_lookup, "_get_edt", lambda board: edt)
+    _psoc6_adc_devicetree(P10_1)
+    assert '&{/soc/uart@1} { status = "disabled"; };' in zephyr_data()[KEY_OVERLAY][""]
 
 
 @pytest.mark.usefixtures("kit")

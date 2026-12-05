@@ -164,6 +164,23 @@ def test_the_app_overlay_may_reference_the_generated_pinctrl(tmp_path: Path) -> 
             "PWM pin P12.2 is also used by 'scb6'",
         ),
         (
+            "unlabeled-pwm",
+            """
+&tcpwm1_1 {
+  status = "okay";
+  pwm-extra {
+    compatible = "infineon,tcpwm-pwm";
+    #pwm-cells = <3>;
+    status = "okay";
+    pinctrl-0 = <&p9_6_tcpwm1_line>;
+    pinctrl-names = "default";
+  };
+};
+""",
+            _pwm(("P9.6", "1kHz")),
+            "PWM pin P9.6 is also used by '/",
+        ),
+        (
             "uart-reenabled",
             '&scb1 { status = "okay"; };\n',
             _adc("P10.0"),

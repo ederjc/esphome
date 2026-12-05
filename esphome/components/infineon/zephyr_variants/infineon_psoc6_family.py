@@ -155,7 +155,9 @@ def claim_board_pin(pin_num: int, user: str, owner: str | None = None) -> None:
         if node_labels[0] not in labels:
             labels.append(node_labels[0])
     for label in labels:
-        zephyr_add_overlay(f'&{label} {{ status = "disabled"; }};')
+        # A path reference for a node without labels
+        ref = f"&{{{label}}}" if label.startswith("/") else f"&{label}"
+        zephyr_add_overlay(f'{ref} {{ status = "disabled"; }};')
 
 
 def _check_claimed_pins(edt: Any) -> None:

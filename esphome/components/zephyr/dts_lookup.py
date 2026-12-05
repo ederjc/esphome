@@ -203,13 +203,16 @@ def get_enabled_pinmux_users(board: str) -> list[tuple[tuple[str, ...], int]]:
 
 def edt_pinmux_users(edt: Any) -> list[tuple[tuple[str, ...], int]]:
     """Return (node labels, pinmux cell) for every `pinmux` value in the pinctrl
-    states of every enabled, labeled node of edt. The cell is the family's own
-    encoding, which the caller decodes. Looks at each state's conf node and its
-    group children, since vendors put `pinmux` on either."""
+    states of every enabled node of edt; an unlabeled node, which Zephyr
+    instantiates too, is identified by its path instead, e.g. ("/soc/pwm@1",).
+    The cell is the family's own encoding, which the caller decodes. Looks at
+    each state's conf node and its group children, since vendors put `pinmux`
+    on either."""
     users: list[tuple[tuple[str, ...], int]] = []
     for node in _iter_nodes(edt):
-        if node.status != "okay" or not node.labels or not node.pinctrls:
+        if node.status != "okay" or not node.pinctrls:
             continue
+        names = tuple(node.labels) or (node.path,)
         for pinctrl in node.pinctrls:
             for conf_node in pinctrl.conf_nodes:
                 for holder in (conf_node, *conf_node.children.values()):
@@ -217,7 +220,7 @@ def edt_pinmux_users(edt: Any) -> list[tuple[tuple[str, ...], int]]:
                     if prop is None:
                         continue
                     values = prop.val if isinstance(prop.val, list) else [prop.val]
-                    users.extend((tuple(node.labels), value) for value in values)
+                    users.extend((names, value) for value in values)
     return users
 
 

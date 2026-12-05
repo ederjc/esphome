@@ -68,7 +68,9 @@ the first include root. `app.overlay` holds, in this order, the fragments
 that components generate (bus enables, ADC channels, the disables above),
 `framework: overlays: app:`, and the overlay builders' output (the PWM nodes
 and `zephyr,user`). If an enabled node other than the pin's own still claims
-the pad there, compilation fails. This catches:
+the pad there, compilation fails. Nodes without a label count too, since
+Zephyr instantiates them; the error names them by devicetree path. This
+catches:
 
 - a controller that ESPHome enables with pins from the app overlay, for
   example SCB6 for the radar SPI bus with its clock on P12.2, even when the
