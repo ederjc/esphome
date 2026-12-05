@@ -1,6 +1,6 @@
+import bisect
 from collections.abc import Callable
 from dataclasses import dataclass, field
-import math
 import re
 from typing import Any
 
@@ -544,18 +544,31 @@ _PSOC6_CLK_PERI_HZ = 100_000_000
 _PSOC6_MAX_DIV = 1 << 16
 
 
+def _psoc6_period_cycles(period_ns: int, ratio: int) -> int:
+    """The counter cycles that Zephyr's pwm_set() programs for period_ns: PDL's
+    Cy_SysClk_PeriphGetFrequency() reports the divided clock rounded to integer
+    Hz, and pwm_set() truncates period_ns * rate / NSEC_PER_SEC."""
+    rate = (_PSOC6_CLK_PERI_HZ + ratio // 2) // ratio
+    return period_ns * rate // 1_000_000_000
+
+
 def _psoc6_clock_div_range(
     route: PWMPinRoute, period_ns: int
 ) -> tuple[int, int] | None:
     """The clk_peri division ratios that fit period_ns into the route's counter
-    with at least 2 counts, lowest first, or None if none does."""
-    bits = zephyr_variant().pwm_counter_bits[route.block]
-    cycles = _PSOC6_CLK_PERI_HZ * period_ns / 1e9
-    low = max(1, math.ceil(cycles / ((1 << bits) - 1)))
-    high = min(_PSOC6_MAX_DIV, math.floor(cycles / 2))
-    if low > high:
+    with at least 2 counts, lowest first, or None if none does. The counts only
+    fall as the ratio rises, so the ratios form one range."""
+    max_cycles = (1 << zephyr_variant().pwm_counter_bits[route.block]) - 1
+    ratios = range(1, _PSOC6_MAX_DIV + 1)
+    low = bisect.bisect_left(
+        ratios, True, key=lambda r: _psoc6_period_cycles(period_ns, r) <= max_cycles
+    )
+    high = bisect.bisect_left(
+        ratios, True, key=lambda r: _psoc6_period_cycles(period_ns, r) < 2
+    )
+    if low >= high:
         return None
-    return low, high
+    return ratios[low], ratios[high - 1]
 
 
 def _psoc6_allocate(

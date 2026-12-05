@@ -15,6 +15,7 @@ from esphome.components.zephyr_pwm.output import (
     _psoc6_allocate,
     _psoc6_allocate_for_board,
     _psoc6_claim_pin,
+    _psoc6_clock_div_range,
     _psoc6_free_dividers,
 )
 import esphome.config_validation as cv
@@ -200,6 +201,32 @@ def test_disjoint_ratios_for_too_few_dividers_are_rejected() -> None:
             ],
             ["peri0_group0_16bit_9"],
         )
+
+
+def test_ratios_need_two_cycles_as_zephyr_computes_them() -> None:
+    """At ratio 382, PDL reports 261780 Hz and pwm_set() truncates a 7640 ns
+    period to 1 cycle (exact math: 2.0), so 381 is the highest ratio."""
+    route = next(r for r in VARIANT.pwm_pin_routes[P6_0] if r.block == 0)
+    assert _psoc6_clock_div_range(route, 7640) == (1, 381)
+
+
+def test_a_shared_ratio_gives_every_counter_two_cycles() -> None:
+    """P6.0 can't share P10.4's 16-bit ratio of 382 or more; P10.4 moves to the
+    32-bit counter so that all three share ratio 2."""
+    _allocate_conf(
+        [
+            {CONF_PIN: {CONF_NUMBER: P9_6}, CONF_FREQUENCY: 1000.0},
+            {CONF_PIN: {CONF_NUMBER: P10_4}, CONF_FREQUENCY: 4.0},
+            {CONF_PIN: {CONF_NUMBER: P6_0}, CONF_FREQUENCY: 1e9 / 7640},
+        ],
+        ["peri0_group0_16bit_9"],
+    )
+    assert {pin: route.block for pin, route in _get_data().pin_routes.items()} == {
+        P10_4: 0,
+        P9_6: 9,
+        P6_0: 16,
+    }
+    assert set(_get_data().block_clocks.values()) == {("peri0_group0_16bit_9", 2)}
 
 
 @pytest.fixture
