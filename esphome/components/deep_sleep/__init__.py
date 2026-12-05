@@ -514,6 +514,8 @@ async def to_code(config: ConfigType) -> None:
     cg.add_optional(var.set_touch_wakeup, config.get(CONF_TOUCH_WAKEUP))
     if CORE.using_zephyr:
         _zephyr_to_code()
+        if CONF_SLEEP_DURATION in config:
+            _zephyr_require_timed_wake()
 
     cg.add_define("USE_DEEP_SLEEP")
 
@@ -525,12 +527,24 @@ def _zephyr_to_code() -> None:
     if "zigbee" in CORE.loaded_integrations:
         return
     zephyr_add_prj_conf("POWEROFF", True)
+
+
+_KEY_ZEPHYR_TIMED_WAKE = "deep_sleep_zephyr_timed_wake"
+
+
+def _zephyr_require_timed_wake() -> None:
+    """Prepare a timed sleep, from sleep_duration or a deep_sleep.enter action. Where
+    an RTC alarm wakes the chip from power-off, that RTC must exist; a wakeup pin
+    alone never uses it."""
+    if "zigbee" in CORE.loaded_integrations or CORE.data.get(_KEY_ZEPHYR_TIMED_WAKE):
+        return
+    CORE.data[_KEY_ZEPHYR_TIMED_WAKE] = True
     # Only Zephyr-toolchain builds resolve a variant (sdk-nrf builds have none)
     if not CORE.using_toolchain_zephyr:
         return
     compatible = variant_value(zephyr_variant(), "poweroff_rtc_compatible")
     if compatible:
-        # A sleep_duration powers off too, and an RTC alarm wakes the chip
+        # A timed sleep powers off too, and an RTC alarm wakes the chip
         zephyr_require_rtc_wakeup("deep_sleep", compatible)
         cg.add_define("USE_DEEP_SLEEP_ZEPHYR_RTC_WAKE")
         # The devicetree macro token of the compatible, checked by a BUILD_ASSERT
@@ -587,6 +601,8 @@ async def deep_sleep_enter_to_code(
     if CONF_SLEEP_DURATION in config:
         template_ = await cg.templatable(config[CONF_SLEEP_DURATION], args, cg.uint32)
         cg.add(var.set_sleep_duration(template_))
+        if CORE.using_zephyr:
+            _zephyr_require_timed_wake()
 
     if CONF_UNTIL in config:
         until = config[CONF_UNTIL]
