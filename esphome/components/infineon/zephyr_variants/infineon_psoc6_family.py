@@ -10,7 +10,9 @@ from esphome.components.zephyr import (
 from esphome.components.zephyr.const import KEY_BOARD
 from esphome.components.zephyr.dts_lookup import (
     get_i2c_controller_labels,
+    get_labels_changed_by_overlay,
     get_spi_controller_labels,
+    get_user_app_overlay,
 )
 import esphome.config_validation as cv
 from esphome.core import CORE, EsphomeError
@@ -106,7 +108,9 @@ def release_board_pin(pin_num: int, user: str) -> list[str]:
     UART owns P10.0 and P10.1. A UART, I2C or SPI controller that ESPHome uses
     (logger, uart, i2c, spi), or a configured component that owns the pin
     (component_pins, e.g. Wi-Fi or the PDM microphone), is an error instead: it
-    would drive the pin."""
+    would drive the pin, and so is a node that the `framework: overlays: app:`
+    overlay adds or changes, since it is applied after the generated overlay.
+    The pinctrl comes from the board devicetree merged with that overlay."""
     port, pin = divmod(pin_num, zephyr_variant().gpio_port_width)
     for key, owned in zephyr_variant().component_pins.items():
         if pin_num in owned and _component_configured(key):
@@ -116,7 +120,10 @@ def release_board_pin(pin_num: int, user: str) -> list[str]:
             )
     labels: list[str] = []
     in_use = _controller_labels_in_use()
-    for node_labels, pinmux in get_enabled_pinmux_users(zephyr_data()[KEY_BOARD]):
+    board = zephyr_data()[KEY_BOARD]
+    app_overlay = get_user_app_overlay()
+    from_app_overlay = get_labels_changed_by_overlay(board, app_overlay)
+    for node_labels, pinmux in get_enabled_pinmux_users(board, app_overlay):
         # DT_CAT1_PINMUX(port, pin, hsiom): port in bits 7:0, pin in bits 15:8.
         if (pinmux & 0xFF, (pinmux >> 8) & 0xFF) != (port, pin):
             continue
@@ -124,6 +131,11 @@ def release_board_pin(pin_num: int, user: str) -> list[str]:
             raise EsphomeError(
                 f"{user} pin P{port}.{pin} is also used by '{min(conflict)}'; "
                 f"choose another {user} pin"
+            )
+        if conflict := from_app_overlay.intersection(node_labels):
+            raise EsphomeError(
+                f"{user} pin P{port}.{pin} is also used by '{min(conflict)}' in "
+                f"`framework: overlays: app:`; choose another {user} pin"
             )
         if node_labels[0] not in labels:
             labels.append(node_labels[0])

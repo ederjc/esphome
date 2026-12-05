@@ -60,6 +60,14 @@ controller that `i2c:` or a hardware `spi:` resolves to (its
 board pinctrl pins stay with it. The lookup is generic: every other enabled
 devicetree node whose pinctrl claims the pad is disabled.
 
+Code generation reads the pinctrl from the board devicetree merged with the
+`framework: overlays: app:` overlay, after the C preprocessor, as Zephyr does.
+So a controller that the overlay gives its pins (for example SCB6 for the
+radar SPI bus on P12.0 to P12.2) keeps them, even when `spi:` does not list
+the pins. A pad that a node added or changed by that overlay claims is an
+error too: the overlay is applied after the generated one, so ESPHome cannot
+disable that node.
+
 P10.4 and P10.5 fail compilation while a `microphone: platform: zephyr_dmic`
 is configured: that driver uses `pdm0` whether or not the board enables it.
 The variant's `component_pins` lists these pins and the Wi-Fi pins.
@@ -146,8 +154,8 @@ the pins in pin-number order, so the result does not depend on the order in
 the YAML. Each pin gets its first usable counter (the 32-bit TCPWM0 counter
 before TCPWM1) that still leaves a counter and a clock divider for every
 other pin. A counter is usable when its width and a 16-bit clock divider can
-produce the frequency with at least 2 counts; this gives each counter a range
-of usable divider ratios. Configuration validation fails when no assignment
+produce the frequency with at least 2 counts, counted as the driver does (see
+below); this gives each counter a range of usable divider ratios. Configuration validation fails when no assignment
 exists or the pin has no TCPWM line.
 
 | Pin | TCPWM0 (`ACT_0`, 32-bit) | TCPWM1 (`ACT_1`, 16-bit) | Kit use |
@@ -163,8 +171,9 @@ pinctrl claims the pin (for example SCB1 on P10.0/P10.1) are disabled, and a
 UART, I2C or SPI controller that ESPHome uses is an error. So are the Wi-Fi pins (SDIO on P2.0
 to P2.5, `WL_REG_ON` on P2.6 and host wake on P4.1) when `wifi:` is
 configured, and P10.4/P10.5 with a `zephyr_dmic` microphone. A counter that the
-board devicetree enables as a legacy `infineon,counter` (`counterB_N`) is also
-an error.
+board devicetree enables as a legacy `infineon,counter` (`counterB_N`), or
+whose `tcpwmB_N` or `pwmB_N` node the `framework: overlays: app:` overlay
+configures, is also an error.
 
 ### Overlay
 
@@ -182,14 +191,23 @@ P10.4 at 4 Hz on TCPWM1 share ratio 382: 261 and 65445 counts.
 
 The dividers come from `peri0_group0_16bit_15` downwards to
 `peri0_group0_16bit_8`: the legacy HAL allocates dividers from 0 upwards at
-run time. ESPHome skips a divider that the board devicetree enables or assigns
-to an enabled node, or that the `framework: overlays: app:` overlay mentions,
-so it never changes the ratio of an existing consumer. Validation fails when
-the ratio ranges cannot be covered by the free dividers.
+run time. ESPHome never changes the ratio of an existing consumer:
+
+- Configuration validation runs before the Zephyr workspace is installed, so
+  it only skips the dividers whose labels the `framework: overlays: app:` text
+  mentions, and fails when the ratio ranges cannot be covered.
+- Code generation then repeats the assignment without every divider that the
+  board devicetree merged with the preprocessed app overlay enables, assigns
+  to an enabled node or changes (so `#define`s and macros cannot hide one),
+  and fails when too few remain.
 
 The ratios assume `clk_peri` = 100 MHz, as on `cy8ckit_062s2_ai`. The driver
-itself reads the real divider frequency. Validation fails when a frequency
-would get fewer than 2 counts.
+itself reads the real divider frequency. The counts follow the driver: PDL's
+`Cy_SysClk_PeriphGetFrequency()` reports the divided clock rounded to whole
+Hz, and Zephyr's `pwm_set()` truncates `period_ns × rate / 10⁹`. For example,
+at ratio 382 the rate is 261780 Hz, so a 7640 ns period is 1 count, not 2;
+381 is the highest ratio for it. Validation fails when a frequency would get
+fewer than 2 counts.
 
 ### Limitations
 

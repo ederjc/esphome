@@ -39,6 +39,7 @@ P10_5 = 10 * 8 + 5
 P6_0 = 6 * 8 + 0
 P2_5 = 2 * 8 + 5
 P0_2 = 0 * 8 + 2
+P12_2 = 12 * 8 + 2
 DIVIDERS = list(VARIANT.pwm_clock_dividers)
 
 
@@ -240,7 +241,11 @@ def kit(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         )
         pinctrls = [SimpleNamespace(conf_nodes=[conf])] if pinmux else []
         return SimpleNamespace(
-            labels=labels, status=status, pinctrls=pinctrls, buses=list(buses)
+            labels=labels,
+            path=f"/{labels[0]}",
+            status=status,
+            pinctrls=pinctrls,
+            buses=list(buses),
         )
 
     edt = SimpleNamespace(
@@ -264,6 +269,37 @@ def kit(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         entry.props = {}
     monkeypatch.setattr(dts_lookup, "_get_edt", lambda board: edt)
     return edt
+
+
+@pytest.fixture
+def app_overlay(kit: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> list:
+    """Configure an application overlay; returns the nodes of the board
+    devicetree merged with it, the board's nodes until a test changes them."""
+    CORE.data.setdefault(KEY_CORE, {})[KEY_TARGET_PLATFORM] = "infineon"
+    CORE.config["infineon"] = {"framework": {"overlays": {"app": "/* app */"}}}
+    merged = list(kit.scc_order)
+
+    def get_edt(board: str, app_overlay: str = "") -> SimpleNamespace:
+        return SimpleNamespace(scc_order=merged) if app_overlay else kit
+
+    monkeypatch.setattr(dts_lookup, "_get_edt", get_edt)
+    return merged
+
+
+def _scb6_from_the_radar_overlay() -> SimpleNamespace:
+    """test-radar-spi.zephyr.yaml: the application overlay enables SCB6 with its
+    SPI clock on P12.2."""
+    clk = SimpleNamespace(
+        props={"pinmux": SimpleNamespace(val=[12 | 2 << 8 | 8 << 16])}, children={}
+    )
+    return SimpleNamespace(
+        labels=["scb6"],
+        path="/scb6",
+        status="okay",
+        pinctrls=[SimpleNamespace(conf_nodes=[clk])],
+        buses=["spi"],
+        props={},
+    )
 
 
 def test_line_compl_pin_is_inverted_and_released_from_the_board_uart(
@@ -322,6 +358,38 @@ def test_pins_of_the_configured_spi_bus_are_rejected(kit: SimpleNamespace) -> No
         _psoc6_claim_pin("pwm0_1", P0_2)
 
 
+def test_pins_the_app_overlay_gives_a_configured_spi_bus_are_rejected(
+    app_overlay: list,
+) -> None:
+    CORE.config["spi"] = [{"interface": "scb6", "interface_index": 6}]
+    app_overlay.append(_scb6_from_the_radar_overlay())
+    _allocate(P12_2)
+    with pytest.raises(EsphomeError, match="P12.2 is also used by 'scb6'"):
+        _psoc6_claim_pin("pwm0_5", P12_2)
+
+
+def test_pins_the_app_overlay_enables_are_rejected(app_overlay: list) -> None:
+    """The application overlay comes after the generated one, so disabling its
+    node wouldn't take effect."""
+    app_overlay.append(_scb6_from_the_radar_overlay())
+    _allocate(P12_2)
+    with pytest.raises(
+        EsphomeError, match="P12.2 is also used by 'scb6' in `framework: overlays"
+    ):
+        _psoc6_claim_pin("pwm0_5", P12_2)
+
+
+def test_counter_the_app_overlay_configures_is_rejected(app_overlay: list) -> None:
+    app_overlay.append(
+        SimpleNamespace(
+            labels=["pwm0_0"], path="/pwm0_0", status="okay", pinctrls=[], props={}
+        )
+    )
+    _allocate(P9_6)
+    with pytest.raises(EsphomeError, match="'pwm0_0', which `framework: overlays"):
+        _psoc6_claim_pin("pwm0_0", P9_6)
+
+
 def test_validation_skips_the_app_overlay_dividers_without_reading_the_board(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -345,8 +413,34 @@ def test_validation_skips_the_app_overlay_dividers_without_reading_the_board(
 
 def _divider_node(label: str, status: str = "disabled", props: dict | None = None):
     return SimpleNamespace(
-        labels=[label], status=status, pinctrls=[], props=props or {}, buses=[]
+        labels=[label],
+        path=f"/{label}",
+        status=status,
+        pinctrls=[],
+        props=props or {},
+        buses=[],
     )
+
+
+def test_free_dividers_skip_the_ones_a_preprocessed_app_overlay_changes(
+    kit: SimpleNamespace, app_overlay: list
+) -> None:
+    """A macro hides divider 15 from the text search; the merged devicetree
+    shows its changed ratio."""
+    overlay = (
+        "#define PWM_DIV(n) peri0_group0_16bit_##n\n&PWM_DIV(15) { clock-div = <8>; };"
+    )
+    CORE.config["infineon"]["framework"]["overlays"]["app"] = overlay
+    div = SimpleNamespace
+    kit.scc_order.append(
+        _divider_node("peri0_group0_16bit_15", props={"clock-div": div(val=1)})
+    )
+    app_overlay.append(
+        _divider_node("peri0_group0_16bit_15", props={"clock-div": div(val=8)})
+    )
+    platform_conf = CORE.config["infineon"]
+    assert _psoc6_free_dividers(platform_conf, check_board=False) == DIVIDERS
+    assert _psoc6_free_dividers(platform_conf, check_board=True) == DIVIDERS[1:]
 
 
 def test_code_generation_moves_off_the_dividers_the_board_uses(
@@ -368,7 +462,9 @@ def test_code_generation_fails_without_a_free_divider(kit: SimpleNamespace) -> N
     CORE.config["infineon"] = {}
     kit.scc_order += [_divider_node(label, status="okay") for label in DIVIDERS]
     _get_data().psoc6_conf = _pins(P9_6)
-    with pytest.raises(EsphomeError, match="board devicetree uses some"):
+    with pytest.raises(
+        EsphomeError, match="board devicetree or `framework: overlays: app:` uses"
+    ):
         _psoc6_allocate_for_board()
 
 

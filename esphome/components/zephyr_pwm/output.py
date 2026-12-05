@@ -22,6 +22,8 @@ from esphome.components.zephyr.const import CONF_OVERLAYS, KEY_BOARD
 from esphome.components.zephyr.dts_lookup import (
     dts_node_enabled,
     get_enabled_clock_consumers,
+    get_labels_changed_by_overlay,
+    get_user_app_overlay,
 )
 from esphome.components.zephyr.variants import PWMPinRoute
 import esphome.config_validation as cv
@@ -591,8 +593,10 @@ def _psoc6_allocate(
 def _psoc6_free_dividers(platform_conf: ConfigType, check_board: bool) -> list[str]:
     """The variant's pwm_clock_dividers that the `framework: overlays: app:`
     overlay does not mention and, with check_board, that the board devicetree
-    neither enables nor assigns to a node, so the PWM overlay can set their
-    ratio without changing a divider that something else uses."""
+    merged with that overlay neither enables nor assigns to a node, and that the
+    preprocessed overlay doesn't change, so the PWM overlay can set their ratio
+    without changing a divider that something else uses. Without check_board,
+    the overlay text is only searched for the divider labels."""
     app_overlay = (
         platform_conf.get(CONF_FRAMEWORK, {}).get(CONF_OVERLAYS, {}).get("app", "")
     )
@@ -604,17 +608,19 @@ def _psoc6_free_dividers(platform_conf: ConfigType, check_board: bool) -> list[s
     if not check_board:
         return dividers
     board = zephyr_data()[KEY_BOARD]
-    assigned = get_enabled_clock_consumers(board)
+    taken = get_enabled_clock_consumers(
+        board, app_overlay
+    ) | get_labels_changed_by_overlay(board, app_overlay)
     return [
         label
         for label in dividers
-        if label not in assigned and not dts_node_enabled(board, label)
+        if label not in taken and not dts_node_enabled(board, label, app_overlay)
     ]
 
 
 def _psoc6_allocate_for_board() -> None:
     """Redo the PSOC 6 allocation once, at code generation, without the clock
-    dividers that the board devicetree uses."""
+    dividers that the board devicetree or the application overlay uses."""
     data = _get_data()
     if (zephyr_pwm_conf := data.psoc6_conf) is None:
         return
@@ -626,7 +632,8 @@ def _psoc6_allocate_for_board() -> None:
         )
     except cv.Invalid as err:
         raise EsphomeError(
-            f"{err.msg} (the board devicetree uses some of the PWM clock dividers)"
+            f"{err.msg} (the board devicetree or `framework: overlays: app:` uses "
+            "some of the PWM clock dividers)"
         ) from err
 
 
@@ -643,11 +650,19 @@ def _psoc6_claim_pin(label: str, pin: int) -> bool:
 
     for board_label in release_board_pin(pin, "PWM"):
         zephyr_add_overlay(f'&{board_label} {{ status = "disabled"; }};')
+    board = zephyr_data()[KEY_BOARD]
+    app_overlay = get_user_app_overlay()
     counter = label.replace("pwm", "counter", 1)
-    if dts_node_enabled(zephyr_data()[KEY_BOARD], counter):
+    if dts_node_enabled(board, counter, app_overlay):
         raise EsphomeError(
             f"PWM pin {pin} needs TCPWM counter '{counter}', which the board "
             "devicetree enables as a counter"
+        )
+    tcpwm = label.replace("pwm", "tcpwm", 1)
+    if changed := get_labels_changed_by_overlay(board, app_overlay) & {label, tcpwm}:
+        raise EsphomeError(
+            f"PWM pin {pin} needs TCPWM counter '{min(changed)}', which "
+            "`framework: overlays: app:` configures"
         )
     return _get_data().pin_routes[pin].complementary
 
