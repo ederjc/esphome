@@ -9,7 +9,7 @@ before relying on them.
 ## Zephyr dependency
 
 The [Zephyr branch `feat/psoc6-rtc-poweroff`](https://github.com/ederjc/zephyr/tree/feat/psoc6-rtc-poweroff)
-(head `48f452ec73c007a6f6c69226bdd9aef65c1dafbe`, based on `ifx/v4.5.0`)
+(head `c7db6bab56c02d58ae698ebd10266c2a62744438`, based on `ifx/v4.5.0`)
 provides:
 
 - PSOC 6 `sys_poweroff()`, which enters Hibernate. The SoC selects
@@ -20,6 +20,17 @@ provides:
   without the expected reset, it logs `Hibernate entry failed (<status>),
   resetting` and performs a software reset. It never spins with interrupts
   locked.
+  - Before the first attempt, `sys_poweroff()` arms MCWDT 0 counter 0 to reset
+    the device after 16384 CLK_LF cycles, about 0.5 s. The PDL enters Hibernate
+    through WFI, so a CPU that is neither in Hibernate nor woken would otherwise
+    wait forever. The MCWDT runs from CLK_LF and is not powered in Hibernate, so
+    it cannot end a successful Hibernate. Its reset is reported as a watchdog
+    reset.
+  - It also stops the WDT. The clock driver keeps the ILO on in Hibernate
+    (`Cy_SysClk_IloHibernateOn(true)`), so the WDT would keep counting there.
+    In Hibernate its first match resets the device. ESPHome feeds a 6 s WDT,
+    which would end any longer sleep early. The SoC selects `USE_INFINEON_WDT`
+    when `POWEROFF` is set, so the PDL WDT functions are built.
 - The `rtc0` (`infineon,rtc`) node for PSOC 6 02. It also adds the `clk_wco`,
   `clk_ilo` and `clk_lf` low-frequency clock nodes.
 - WCO support on the PSOC 6 pins P0.0 and P0.1 in the clock driver. If the WCO
@@ -39,10 +50,13 @@ provides:
   - `rtc_set_time()` checks the signed date fields before converting them. Years
     before 1900 and after 65535, and invalid days, return `-EINVAL`.
 - Hibernate wakeup pins in `gpio_infineon.c`. `GPIO_INT_WAKEUP` with a level
-  interrupt arms P1.4 (wakeup pin 0) or P0.4 (wakeup pin 1). The request is
-  validated before an existing wakeup source changes. Configuring the pin's
-  interrupt without `GPIO_INT_WAKEUP`, including `GPIO_INT_DISABLE`, disarms
-  its Hibernate wakeup.
+  interrupt arms P1.4 (wakeup pin 0) or P0.4 (wakeup pin 1). Every request is
+  validated before an existing wakeup source changes, so a rejected request
+  keeps the armed source. An accepted interrupt configuration without
+  `GPIO_INT_WAKEUP`, including `GPIO_INT_DISABLE`, disarms the pin's Hibernate
+  wakeup. The on-target test
+  `tests/drivers/gpio/gpio_infineon_hibernate_wakeup` covers this. It builds
+  for the kit and has not run on hardware.
 - Board changes for `cy8ckit_062s2_ai`: WCO, LFCLK from WCO, and an enabled
   `rtc0` with the `rtc` alias and `wakeup-source`.
 
@@ -130,6 +144,12 @@ The `infineon` platform now sets `HAS_POWEROFF`,
   `BUILD_ASSERT` in `deep_sleep_zephyr.cpp` checks the compatible and
   `wakeup-source` again in the final devicetree, overlays included. The
   compatible is passed as the `DEEP_SLEEP_ZEPHYR_RTC_COMPAT` define.
+  - With `framework: overlays: app:`, the overlay may add the RTC or
+    `wakeup-source`. Code generation then logs the problem at debug level and
+    leaves the decision to the `BUILD_ASSERT`. The same applies to the RTC
+    lookup of `zephyr_rtc`.
+  - On sdk-nrf, `deep_sleep` resolves no variant and keeps its previous
+    behavior.
 
 - **`sleep_duration`.** `deep_sleep` sets RTC alarm 0 to the current RTC time
   plus the duration, rounded up to whole seconds, plus one second. It then
@@ -171,9 +191,12 @@ The `infineon` platform now sets `HAS_POWEROFF`,
   `Reset reason: Waking up from low power mode`. Nothing clears the reset
   reason, so a later software reset may report it again. A restart after a
   passed deadline, a failed alarm or a failed Hibernate entry is a software
-  reset instead.
-- **While in Hibernate,** the watchdog (ILO) stops, RAM is lost and the I/O
-  states are frozen. The console stops too, so connect again after wake.
+  reset instead. If the CPU stays awake in WFI, the MCWDT reset is a watchdog
+  reset.
+- **While in Hibernate,** the WDT is stopped, RAM is lost and the I/O states
+  are frozen. The ILO keeps running, which the WDT no longer needs; turning it
+  off would lower the Hibernate current slightly. The console stops too, so
+  connect again after wake.
 - **Zigbee** does not apply; PSOC 6 has no Zigbee radio.
 
 ## USB CDC-ACM: not available
@@ -212,6 +235,9 @@ That is a Zephyr driver project, not part of M3b. `USB_UART_TYPE` stays `None`.
 | I/O unfreeze after wakeup | yes | needs test |
 | Alarm latched during the deadline check wakes at once | yes | needs test |
 | Hibernate entry retry and reset | yes | needs a fault to test |
+| MCWDT reset if the CPU stays in WFI | yes | needs a fault to test |
+| WDT stopped: sleeps longer than 6 s | yes | needs test |
+| Rejected GPIO request keeps the wakeup (on-target ztest) | yes | needs a run |
 | Hibernate current | n/a | needs a measurement |
 | USB CDC-ACM | no (driver missing) | n/a |
 
@@ -219,7 +245,9 @@ Python unit tests are in `tests/unit_tests/components/zephyr/test_rtc.py`,
 `test_deep_sleep.py` and `test_dts_lookup.py`. They cover:
 
 - the RTC lookup and enabling the RTC;
-- the check for a compatible RTC with `wakeup-source`;
+- the check for a compatible RTC with `wakeup-source`, and its deferral to the
+  `BUILD_ASSERT` with a user app overlay;
+- `deep_sleep` on sdk-nrf, which has no variant;
 - validating the wakeup pin;
 - the Kconfig options and defines for RTC wakeup.
 
@@ -265,7 +293,9 @@ recovery.
    against the host should stay within the WCO tolerance (about 20 ppm).
    No cycle may log `WCO is not running`, `Hibernate entry failed` or
    `Wakeup time passed before power-off`. A wake delay of minutes or more
-   means an alarm was lost; record it as a failure.
+   means an alarm was lost; record it as a failure. The 10 s sleep is longer
+   than ESPHome's 6 s WDT. A wake after about 6 s with a watchdog reset reason
+   means the WDT was not stopped; record it as a failure.
 7. **Reset persistence.** Press the kit's reset (XRES) button, or reset
    through OpenOCD.
    `zephyr_rtc` should report a time that continues the earlier one. The boot
@@ -273,8 +303,10 @@ recovery.
 8. **Power loss.** Unplug the kit for 10 s and record whether the RTC kept the
    time. This answers the VBACKUP question.
 9. **Wakeup pin (optional).** Build `test-deep-sleep-pin.zephyr.yaml`. It
-   hibernates after 30 s without a timer. With the BMI270 left unconfigured,
-   pull P0.4 low through a resistor to GND. The kit should reset and boot with
+   hibernates after 30 s without a timer. Leave it in Hibernate for at least
+   60 s and confirm that the console stays silent, so no watchdog reset ends
+   Hibernate. With the BMI270 left unconfigured, pull P0.4 low through a
+   resistor to GND. The kit should reset and boot with
    `Reset reason: Waking up from low power mode`. Do not drive the sensor interrupt lines
    while the sensors are powered and configured.
 10. **Restore.** Restore the recovery image and confirm three heartbeats.
