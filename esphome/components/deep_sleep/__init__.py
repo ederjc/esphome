@@ -525,8 +525,11 @@ def _zephyr_to_code() -> None:
     if "zigbee" in CORE.loaded_integrations:
         return
     zephyr_add_prj_conf("POWEROFF", True)
+    # Only Zephyr-toolchain builds resolve a variant (sdk-nrf builds have none)
+    if not CORE.using_toolchain_zephyr:
+        return
     compatible = variant_value(zephyr_variant(), "poweroff_rtc_compatible")
-    if CORE.using_toolchain_zephyr and compatible:
+    if compatible:
         # A sleep_duration powers off too, and an RTC alarm wakes the chip
         zephyr_require_rtc_wakeup("deep_sleep", compatible)
         cg.add_define("USE_DEEP_SLEEP_ZEPHYR_RTC_WAKE")

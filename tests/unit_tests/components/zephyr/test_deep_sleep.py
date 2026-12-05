@@ -9,7 +9,13 @@ import pytest
 from esphome.components.deep_sleep import _zephyr_to_code, validate_pin_number
 from esphome.components.zephyr.const import KEY_ZEPHYR
 import esphome.config_validation as cv
-from esphome.const import CONF_NUMBER, KEY_CORE, KEY_TARGET_PLATFORM, Platform
+from esphome.const import (
+    CONF_NUMBER,
+    KEY_CORE,
+    KEY_TARGET_PLATFORM,
+    Platform,
+    Toolchain,
+)
 from esphome.core import CORE, EsphomeError
 from tests.unit_tests.components.zephyr.zephyr_state import empty_zephyr_data
 
@@ -89,4 +95,16 @@ def test_deep_sleep_without_rtc_wake_keeps_the_in_ram_wait() -> None:
     wakeup.assert_not_called()
     assert _prj_conf("POWEROFF") == (True, True)
     assert _prj_conf("RTC_ALARM") is None
+    assert not _defined("USE_DEEP_SLEEP_ZEPHYR_RTC_WAKE")
+
+
+def test_deep_sleep_on_sdk_nrf_has_no_variant_to_read() -> None:
+    """nrf52 on sdk-nrf keeps Zephyr data but resolves no variant."""
+    CORE.data[KEY_ZEPHYR] = empty_zephyr_data()
+    CORE.toolchain = Toolchain.SDK_NRF
+    with patch(_LOOKUP) as lookup, patch(_WAKEUP) as wakeup:
+        _zephyr_to_code()
+    lookup.assert_not_called()
+    wakeup.assert_not_called()
+    assert _prj_conf("POWEROFF") == (True, True)
     assert not _defined("USE_DEEP_SLEEP_ZEPHYR_RTC_WAKE")
