@@ -108,3 +108,29 @@ def test_deep_sleep_on_sdk_nrf_has_no_variant_to_read() -> None:
     wakeup.assert_not_called()
     assert _prj_conf("POWEROFF") == (True, True)
     assert not _defined("USE_DEEP_SLEEP_ZEPHYR_RTC_WAKE")
+
+
+def test_deep_sleep_psoc6_defers_the_rtc_check_to_a_user_overlay() -> None:
+    """framework: overlays: app: may add wakeup-source; the BUILD_ASSERT decides."""
+    CORE.data[KEY_ZEPHYR] = empty_zephyr_data(variant="CY8C624A", user_app_overlay=True)
+    with (
+        patch(_LOOKUP, return_value=("rtc0", True)),
+        patch(_WAKEUP, return_value="'rtc0' lacks the wakeup-source property"),
+    ):
+        _zephyr_to_code()
+    assert _prj_conf("RTC_ALARM") == (True, True)
+    assert _defined("USE_DEEP_SLEEP_ZEPHYR_RTC_WAKE")
+    assert _define_value("DEEP_SLEEP_ZEPHYR_RTC_COMPAT") == "infineon_rtc"
+
+
+def test_deep_sleep_psoc6_defers_a_missing_rtc_to_a_user_overlay() -> None:
+    CORE.data[KEY_ZEPHYR] = empty_zephyr_data(variant="CY8C624A", user_app_overlay=True)
+    with (
+        patch(_LOOKUP, return_value=(None, False)),
+        patch(_WAKEUP, return_value="the devicetree describes no real-time clock"),
+    ):
+        _zephyr_to_code()
+    # Nothing to enable: the user's overlay has to provide the rtc alias
+    assert "rtc" not in "".join(CORE.data[KEY_ZEPHYR]["overlay"].values())
+    assert CORE.data[KEY_ZEPHYR]["rtc_label"] == ""
+    assert _defined("USE_DEEP_SLEEP_ZEPHYR_RTC_WAKE")

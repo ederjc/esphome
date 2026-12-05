@@ -223,6 +223,21 @@ def test_set_variant_core_data(
     assert CORE.data["zephyr"][KEY_BOOTLOADER] == "mcuboot"
     assert CORE.data[KEY_CORE][KEY_TARGET_FRAMEWORK] == "zephyr"
     assert CORE.data[KEY_CORE][KEY_FRAMEWORK_VERSION] == cv.Version(4, 5, 0)
+    assert CORE.data["zephyr"]["user_app_overlay"] is False
+
+
+@pytest.mark.parametrize(
+    ("overlays", "expected"),
+    [({"app": "&rtc0 { wakeup-source; };"}, True), ({"mcuboot": "/ { };"}, False)],
+)
+def test_set_variant_core_data_records_a_user_app_overlay(
+    overlays: dict[str, str], expected: bool
+) -> None:
+    CORE.data[KEY_CORE] = {}
+    config = {CONF_BOARD: "chip1_dk", CONF_FRAMEWORK: {"overlays": overlays}}
+    resolved = ZephyrVariantResolved(_VARIANT, _MANIFEST, cv.Version(4, 5, 0))
+    set_variant_core_data(resolved, config, bootloader="mcuboot")
+    assert CORE.data["zephyr"]["user_app_overlay"] is expected
 
 
 _LOOKUPS: tuple[Callable[[], object], ...] = (

@@ -36,6 +36,7 @@ from .const import (
     BOOTLOADER_MCUBOOT,
     CONF_BOOTLOADER,
     CONF_NINJA_VERSION,
+    CONF_OVERLAYS,
     CONF_SINGLE_SLOT,
     CONF_SNIPPETS,
     CONF_WEST_VERSION,
@@ -572,6 +573,9 @@ def set_variant_core_data(
     zephyr_data()[KEY_MODULE_OVERRIDES] = {}
     zephyr_data()["rtt_channels"] = {}
     zephyr_data()["rtc_label"] = None
+    zephyr_data()["user_app_overlay"] = bool(
+        framework.get(CONF_OVERLAYS, {}).get("app")
+    )
     if prj_conf is not None:
         zephyr_data()[KEY_PRJ_CONF] = prj_conf
     if sysbuild_conf is not None:
