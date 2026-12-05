@@ -26,11 +26,17 @@ reports the size against this limit and fails above it. The limit follows
 imgtool parses it: `-M58`, `-M 58`, `-cM58` and `--max-sectors=58` all count.
 
 After every build, ESPHome reads MCUboot's and the app's devicetrees. The
-build fails if they disagree or if any two partitions on the internal flash
-overlap. It finds partitions as Zephyr's flash map does, wherever they are in
-the devicetree: the boot, storage and `zephyr,settings-partition` partitions,
-and any other, for example from a user `overlays:` entry. A
+build fails if they disagree or if partitions on the internal flash overlap.
+It finds partitions as Zephyr's flash map does, wherever they are in the
+devicetree: the boot, storage and `zephyr,settings-partition` partitions, and
+any other, for example from a user `overlays:` entry. Like the flash map, it
+compares them by flash device and offset: a fixed partition under the flash
+controller and the slots under its flash share one device. A
 `zephyr,settings-partition` outside the flash map also fails the build.
+
+A partition may lie wholly inside another partition that contains it in the
+devicetree, such as an NVS area inside `storage_partition`. Nothing may
+overlap MCUboot or a slot, including the swap status in its trailer.
 
 ## Signing key
 
@@ -80,7 +86,12 @@ stale. `zephyr.signed.bin` is the image for OTA.
 
 A build that fails a slot, signing or key check deletes its signed images
 and the factory HEX, so nothing that failed a check can be downloaded,
-flashed or uploaded.
+flashed or uploaded. A build that passes records their SHA-256 in
+`esphome-validated.json` next to the app. `esphome upload` over a debug probe
+or serial port, and every `west flash` runner ESPHome starts, then refuse an
+MCUboot build unless both signed images match that record. Otherwise a runner
+such as pyOCD would fall back to the unsigned `zephyr.elf`, which MCUboot
+rejects. Recompile to flash again.
 
 ## Confirmation and rollback
 
