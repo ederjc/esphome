@@ -786,6 +786,7 @@ esphome/components/xl9535/* @mreditor97
 esphome/components/xpt2046/touchscreen/* @nielsnl68 @numo68
 esphome/components/xxtea/* @clydebarrow
 esphome/components/zephyr/* @rwrozelle @tomaszduda23
+esphome/components/zephyr_ble_tracker/* @ederjc
 esphome/components/zephyr_can/* @mrk-its
 esphome/components/zephyr_coredump/* @tomaszduda23
 esphome/components/zephyr_mcumgr/ota/* @tomaszduda23
