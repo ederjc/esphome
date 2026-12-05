@@ -1,7 +1,8 @@
 # PSOC 6 ADC and PWM
 
-Status: the SAR ADC and TCPWM PWM compile for `cy8ckit_062s2_ai`; **hardware
-validation pending**. PWM needs the Zephyr fork tag `ifx-psoc6-v4.5.0-pwm.1`
+Status: the SAR ADC on P10.1 and TCPWM PWM on P9.6 are hardware-tested on
+the kit (see [Validation](#validation)); other pins and channels are
+compile-tested only. PWM needs the Zephyr fork tag `ifx-psoc6-v4.5.0-pwm.1`
 (see [PWM](#pwm)).
 
 ## SAR ADC
@@ -277,6 +278,19 @@ fewer than 2 counts.
   P9.6, 10 % on `user_led0`, and the ADC on P10.1).
 - Zephyr (build only): `samples/basic/blinky_pwm` for
   `cy8ckit_062s2_ai/cy8c624abzi_s2d44` with PWMs on P9.6 and P5.4.
-- Hardware: pending. ADC: drive a known voltage below 2.4 V into P10.1 with
-  nothing else connected to it, and compare the reading with a reference
-  meter. PWM: measure frequency and duty cycle on P9.6.
+- Hardware (`test-pwm.zephyr.yaml` at `88aab5e71`, image SHA-256
+  `fb8e9b88…0a96`, Zephyr `ifx-psoc6-v4.5.0-pwm.1`; octoprobe tentacle with
+  PICO_PROBE on MicroPython):
+
+  | Check | Stimulus or setting | Result |
+  | --- | --- | --- |
+  | PWM, P9.6 | 1 kHz, 25 % | 1004.0 Hz, 25.0 % duty (200 periods; high 249–250 µs) |
+  | ADC, P10.1 | 3.3 V PWM at 0 % through 10 kΩ / 1 µF | 0.000 V (median of 6) |
+  | ADC, P10.1 | 10 % (0.33 V nominal) | 0.322 V |
+  | ADC, P10.1 | 25 % (0.825 V nominal) | 0.810 V |
+  | ADC, P10.1 | 50 % (1.65 V nominal) | 1.627 V |
+
+  The readings are 1–3 % below nominal, which is within the RC stimulus's
+  own tolerance; this is not an accuracy characterisation. With no stimulus
+  the floating input read plausibly. The bench restored the recovery image
+  afterwards and saw three heartbeats.
