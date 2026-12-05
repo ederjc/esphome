@@ -13,6 +13,11 @@ from esphome.components.zephyr import run_compile, upload_program, zephyr_data
 from esphome.components.zephyr.const import KEY_BOARD_ROOT, KEY_SHIELDS, KEY_SNIPPETS
 from esphome.const import KEY_CORE, Toolchain
 from esphome.core import CORE, EsphomeError
+from tests.unit_tests.components.zephyr.mcuboot_images import (
+    PSOC6_SLOT0,
+    intel_hex,
+    psoc6_partitions,
+)
 
 
 @pytest.fixture
@@ -40,6 +45,7 @@ def build(tmp_path: Path) -> Iterator[MagicMock]:
         patch("esphome.components.zephyr.build_zephyr.log_available_runners"),
         patch("esphome.components.zephyr.mcuboot.check_mcuboot_swap_limit"),
         patch("esphome.build_helpers.pch.pch_enabled", return_value=False),
+        psoc6_partitions(),
         patch("esphome.framework_helpers.run_command_ok", return_value=True) as run,
     ):
         yield run
@@ -133,7 +139,9 @@ def _west_build_for_mcuboot(
         images += ["zephyr.hex", "zephyr.signed.hex", "zephyr.factory.hex"]
     (app_dir / "runners.yaml").write_text(runners)
     for name in images:
-        (app_dir / name).write_text("built")
+        (app_dir / name).write_text(
+            intel_hex((PSOC6_SLOT0, 32)) if name.endswith(".hex") else "built"
+        )
     return True
 
 
@@ -227,3 +235,27 @@ def test_a_checked_bin_only_mcuboot_build_is_kept_and_flashed(
     assert Path(CORE.firmware_bin).is_file()
     _upload_over_pyocd(build)
     assert _west_flashes(build)
+
+
+def test_a_confirmed_hex_writing_into_slot_1_is_never_recorded(
+    build: MagicMock,
+) -> None:
+    """The pinned imgtool pads a confirmed image to slot 1's size."""
+
+    def west_build(*args: object, **kwargs: object) -> bool:
+        _west_build_for_mcuboot(*args, **kwargs)
+        (Path(CORE.firmware_bin).parent / "zephyr.signed.confirmed.hex").write_text(
+            intel_hex((PSOC6_SLOT0, 32), (0x10107C00, 16))
+        )
+        return True
+
+    build.side_effect = west_build
+    with (
+        patch("esphome.components.zephyr._variant_hook", return_value=None),
+        pytest.raises(EsphomeError, match="0x10107C00.*outside slot 0"),
+    ):
+        run_compile(None, {})
+
+    app_dir = Path(CORE.firmware_bin).parent
+    assert not list(app_dir.glob("zephyr.signed*"))
+    assert not (app_dir / "esphome-validated.json").exists()

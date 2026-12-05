@@ -325,19 +325,12 @@ def _read_kconfig(path: Path) -> dict[str, str]:
     return values
 
 
-def _read_slot_layout(
-    mcuboot_dir: Path, *, strict: bool = False
-) -> dict[str, int | None] | None:
-    """Slot, scratch, sector and write sizes from the image's own devicetree."""
+def _load_edt(mcuboot_dir: Path, invalid: Callable[..., None]) -> Any:
+    """The image's own devicetree (edtlib EDT) from its build, or None after
+    reporting why through invalid."""
     import pickle
 
     from .dts_lookup import _DtsReadError, _load_edtlib
-
-    def invalid(message: str, *args: object) -> None:
-        detail = message % args
-        if strict:
-            raise EsphomeError(f"Cannot verify MCUboot logical geometry: {detail}")
-        _LOGGER.warning("Skipping the MCUboot slot size check: %s", detail)
 
     cache = mcuboot_dir / "CMakeCache.txt"
     edt_pickle = mcuboot_dir / "zephyr" / "edt.pickle"
@@ -368,7 +361,22 @@ def _read_slot_layout(
     except Exception as err:  # noqa: BLE001  # pylint: disable=broad-exception-caught
         invalid("%s: %s", edt_pickle, err)
         return None
+    return edt
 
+
+def _read_slot_layout(
+    mcuboot_dir: Path, *, strict: bool = False
+) -> dict[str, int | None] | None:
+    """Slot, scratch, sector and write sizes from the image's own devicetree."""
+
+    def invalid(message: str, *args: object) -> None:
+        detail = message % args
+        if strict:
+            raise EsphomeError(f"Cannot verify MCUboot logical geometry: {detail}")
+        _LOGGER.warning("Skipping the MCUboot slot size check: %s", detail)
+
+    if (edt := _load_edt(mcuboot_dir, invalid)) is None:
+        return None
     slot0 = edt.label2node.get("slot0_partition")
     slot1 = edt.label2node.get("slot1_partition")
     if slot0 is None or slot1 is None:
@@ -840,12 +848,95 @@ def _is_signed_artifact(name: str) -> bool:
     )
 
 
+def _hex_data_ranges(image: Path) -> list[tuple[int, int]]:
+    """The address ranges of the data records in an Intel HEX file."""
+    ranges: list[tuple[int, int]] = []
+    base = 0
+    for number, line in enumerate(image.read_text(encoding="ascii").splitlines(), 1):
+        if not (line := line.strip()):
+            continue
+        try:
+            if not line.startswith(":"):
+                raise ValueError("no start code")
+            record = bytes.fromhex(line[1:])
+            if len(record) < 5 or len(record) != record[0] + 5 or sum(record) & 0xFF:
+                raise ValueError("bad length or checksum")
+        except ValueError as err:
+            raise EsphomeError(
+                f"{image}:{number} is no Intel HEX record ({err})"
+            ) from err
+        kind, data = record[3], record[4:-1]
+        if kind == 0x00 and data:
+            start = base + int.from_bytes(record[1:3], "big")
+            ranges.append((start, start + len(data)))
+        elif kind == 0x02:
+            base = int.from_bytes(data, "big") << 4
+        elif kind == 0x04:
+            base = int.from_bytes(data, "big") << 16
+        elif kind == 0x01:
+            break
+    return ranges
+
+
+def _hex_partitions(
+    domain_dir: Path,
+) -> tuple[tuple[int, int], tuple[int, int] | None]:
+    """The CPU address ranges of slot 0 and of MCUboot's partition (None without
+    one) from the image's own devicetree, as an Intel HEX addresses them."""
+
+    def invalid(message: str, *args: object) -> None:
+        raise EsphomeError(f"Cannot check where the HEX images write: {message % args}")
+
+    edt = _load_edt(domain_dir, invalid)
+
+    def region(node: Any) -> tuple[int, int]:
+        offset = _flash_map_entry(node)[1]
+        nvm = _nvm_node(node)
+        if offset is None or nvm is None or not nvm.regs:
+            invalid("%s is not a partition of memory-mapped flash", node.path)
+        start = nvm.regs[0].addr + offset
+        return start, start + node.regs[0].size
+
+    if (slot0 := edt.label2node.get("slot0_partition")) is None:
+        invalid("no slot0_partition")
+    boot = edt.label2node.get("boot_partition")
+    return region(slot0), region(boot) if boot is not None else None
+
+
+def _check_hex_placement(app_dir: Path, names: list[str]) -> None:
+    """Fail unless each HEX only writes where it belongs: a signed app into slot 0,
+    the factory HEX into MCUboot's partition and slot 0.
+
+    A confirmed image (MCUBOOT_GENERATE_CONFIRMED_IMAGE) padded to a larger
+    slot 1 would otherwise put its trailer into slot 1 when flashed.
+    """
+    slot0, boot = _hex_partitions(app_dir.parent)
+    for name in names:
+        if name == FACTORY_HEX:
+            if boot is None or boot[0] > slot0[0]:
+                raise EsphomeError(
+                    f"Cannot check {name}: no boot_partition before slot 0"
+                )
+            allowed, where = (boot[0], slot0[1]), "MCUboot and slot 0"
+        else:
+            allowed, where = slot0, "slot 0"
+        for start, end in _hex_data_ranges(app_dir / name):
+            if start < allowed[0] or end > allowed[1]:
+                raise EsphomeError(
+                    f"{app_dir / name} writes 0x{start:08X}-0x{end:08X}, outside "
+                    f"{where} (0x{allowed[0]:08X}-0x{allowed[1]:08X})"
+                )
+
+
 def mark_signed_images_validated(app_dir: Path) -> None:
     """Record every signed image the build wrote (BIN, HEX, confirmed or not) and
-    any factory HEX as having passed the checks."""
+    any factory HEX as having passed the checks, once each HEX is checked to
+    write only where it belongs."""
     names = sorted(
         path.name for path in app_dir.iterdir() if _is_signed_artifact(path.name)
     )
+    if hex_names := [name for name in names if name.endswith(".hex")]:
+        _check_hex_placement(app_dir, hex_names)
     (app_dir / VALIDATED_IMAGES).write_text(
         json.dumps({name: _sha256(app_dir / name) for name in names}, indent=2),
         encoding="utf-8",

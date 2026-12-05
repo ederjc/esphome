@@ -26,6 +26,11 @@ from esphome.components.zephyr.build_zephyr import (
 )
 from esphome.components.zephyr.mcuboot import mark_signed_images_validated
 from esphome.core import CORE, EsphomeError
+from tests.unit_tests.components.zephyr.mcuboot_images import (
+    PSOC6_SLOT0,
+    intel_hex,
+    psoc6_partitions,
+)
 
 # ---------------------------------------------------------------------------
 # _runner_supports_dev_id
@@ -338,14 +343,17 @@ def _app(
         f"CONFIG_BOOTLOADER_MCUBOOT={'y' if mcuboot else 'n'}\n"
     )
     for name in ("zephyr.elf", "zephyr.hex", *images):
-        (app_dir / name).write_text(name)
+        (app_dir / name).write_text(
+            intel_hex((PSOC6_SLOT0, 32)) if name.endswith(".hex") else name
+        )
     keys = {".hex": "hex_file", ".bin": "bin_file"}
     files = "".join(f"  {keys[Path(f).suffix]}: {f}\n" for f in runner_files)
     (app_dir / "runners.yaml").write_text(
         f"runners:\n- pyocd\nconfig:\n  elf_file: zephyr.elf\n{files}"
     )
     if mcuboot and checked:
-        mark_signed_images_validated(app_dir)
+        with psoc6_partitions():
+            mark_signed_images_validated(app_dir)
     return app_dir
 
 

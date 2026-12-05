@@ -14,11 +14,18 @@ import pytest
 from esphome.components.zephyr import mcuboot
 from esphome.components.zephyr.dts_lookup import _DtsReadError
 from esphome.components.zephyr.mcuboot import (
+    VALIDATED_IMAGES,
     _mcuboot_swap_limit,
     _read_slot_layout,
     check_mcuboot_swap_limit,
+    mark_signed_images_validated,
+    validated_images,
 )
 from esphome.core import EsphomeError
+from tests.unit_tests.components.zephyr.mcuboot_images import (
+    intel_hex,
+    psoc6_partitions,
+)
 
 # Pico W with swap using offset: two 0xd0000 slots of 4 KB sectors, 1 byte writes
 PICO_W_LAYOUT = {
@@ -896,3 +903,80 @@ def test_verify_signed_images_needs_imgtool_and_the_key(tmp_path: Path) -> None:
     (build / "zephyr" / "CMakeCache.txt").write_text("ZEPHYR_BASE:PATH=/z\n")
     with pytest.raises(EsphomeError, match="no IMGTOOL"):
         mcuboot.verify_signed_images(build, key, Path(sys.executable), {})
+
+
+@pytest.mark.parametrize(
+    ("name", "chunks", "message"),
+    [
+        # The confirmed image's trailer, padded to slot 1's size
+        ("zephyr.signed.confirmed.hex", [(0x10020000, 32), (0x10107C00, 16)], "slot 0"),
+        ("zephyr.signed.hex", [(0x10103FF8, 16)], "0x10103FF8-0x10104008"),
+        ("zephyr.signed.hex", [(0x1001FFF0, 16)], "outside slot 0"),
+        ("zephyr.factory.hex", [(0x10000000, 16), (0x10104000, 16)], "MCUboot and"),
+        ("zephyr.factory.hex", [(0x0FFFFFF0, 16)], "MCUboot and slot 0"),
+    ],
+)
+def test_hex_images_writing_outside_their_partitions_are_never_recorded(
+    tmp_path: Path, name: str, chunks: list[tuple[int, int]], message: str
+) -> None:
+    (tmp_path / "zephyr.signed.bin").write_bytes(b"signed")
+    (tmp_path / name).write_text(intel_hex(*chunks))
+    with psoc6_partitions(), pytest.raises(EsphomeError, match=message):
+        mark_signed_images_validated(tmp_path)
+    assert not (tmp_path / VALIDATED_IMAGES).exists()
+
+
+def test_hex_images_inside_their_partitions_are_recorded(tmp_path: Path) -> None:
+    (tmp_path / "zephyr.signed.hex").write_text(
+        intel_hex((0x10020000, 32), (0x10103FF0, 16))
+    )
+    (tmp_path / "zephyr.factory.hex").write_text(
+        intel_hex((0x10000000, 32), (0x10103FF0, 16))
+    )
+    with psoc6_partitions():
+        mark_signed_images_validated(tmp_path)
+    assert validated_images(tmp_path) == {"zephyr.signed.hex", "zephyr.factory.hex"}
+
+
+def test_hex_partitions_are_read_from_the_devicetree(tmp_path: Path) -> None:
+    edt = _psoc6_logical_edt()
+    edt.label2node.pop("slot1_partition")  # not needed to place the HEX images
+    _uploader_config(tmp_path, "", edt)
+    with patch(_LOAD_EDTLIB):
+        assert mcuboot._hex_partitions(tmp_path / "zephyr") == (
+            (0x10020000, 0x10104000),
+            (0x10000000, 0x10020000),
+        )
+
+
+def test_hex_partitions_add_the_flash_address_to_fixed_partitions(
+    tmp_path: Path,
+) -> None:
+    edt = _edt(FLASH_PROPS)
+    edt.label2node["slot0_partition"].parent.parent.regs = [_Reg(0x80000, 0x8000000)]
+    edt.label2node["slot0_partition"].regs = [_Reg(0x20000, 0xC000)]
+    _uploader_config(tmp_path, "", edt)
+    with patch(_LOAD_EDTLIB):
+        assert mcuboot._hex_partitions(tmp_path / "zephyr") == (
+            (0x800C000, 0x802C000),
+            None,
+        )
+
+
+def test_hex_partitions_need_slot_0(tmp_path: Path) -> None:
+    edt = _psoc6_logical_edt()
+    edt.label2node.pop("slot0_partition")
+    _uploader_config(tmp_path, "", edt)
+    with patch(_LOAD_EDTLIB), pytest.raises(EsphomeError, match="no slot0_partition"):
+        mcuboot._hex_partitions(tmp_path / "zephyr")
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["10000000", ":0100000000FE", ":01000000000000"],
+    ids=["start", "sum", "len"],
+)
+def test_a_malformed_hex_image_is_never_recorded(tmp_path: Path, line: str) -> None:
+    (tmp_path / "zephyr.signed.hex").write_text(line + "\n")
+    with psoc6_partitions(), pytest.raises(EsphomeError, match="no Intel HEX record"):
+        mark_signed_images_validated(tmp_path)
