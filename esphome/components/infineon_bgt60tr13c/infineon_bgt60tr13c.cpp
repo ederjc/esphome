@@ -9,6 +9,8 @@ namespace esphome::infineon_bgt60tr13c {
 
 ESPHOME_LOG_TAG(TAG, "infineon_bgt60tr13c");
 
+static constexpr uint32_t RANGE_PRESENCE_TIMEOUT_ID = 1;
+
 bool BGT60TR13C::begin() {
   this->enable();
   return this->spi_is_ready() && this->supports_transaction_status() && !this->transaction_failed();
@@ -25,6 +27,10 @@ void BGT60TR13C::fail_(Result result) {
   ESP_LOGE(TAG, "Radar protocol failed: %u (transport=1 ID=2 status=3 readback=4 incomplete=5 argument=6 timeout=7)",
            unsigned(result));
   this->acquisition_.set_failed();
+  if (this->range_motion_detected_) {
+    this->cancel_timeout(RANGE_PRESENCE_TIMEOUT_ID);
+    this->clear_range_state_();
+  }
   this->status_set_error(LOG_STR("Radar protocol failure"));
   this->mark_failed();
 }
@@ -81,6 +87,14 @@ void BGT60TR13C::setup() {
 bool BGT60TR13C::configure_() {
   auto &protocol = this->acquisition_.protocol();
   if (!this->acquisition_.stats().configure(this->samples_per_chirp_, this->chirps_per_frame_, this->rx_antennas_)) {
+    this->fail_(Result::RESULT_INVALID_ARGUMENT);
+    return false;
+  }
+  if (auto *processor = this->acquisition_.range_processor();
+      processor != nullptr &&
+      !processor->configure(this->samples_per_chirp_, this->chirps_per_frame_, this->rx_antennas_, this->bin_spacing_m_,
+                            this->min_bin_, this->max_bin_, this->motion_threshold_)) {
+    ESP_LOGE(TAG, "Invalid range-processing geometry or thresholds");
     this->fail_(Result::RESULT_INVALID_ARGUMENT);
     return false;
   }
@@ -195,6 +209,7 @@ void BGT60TR13C::on_frame(uint32_t read_ms) {
   if (!this->readback_mismatch_)
     this->status_clear_warning();
   this->status_clear_error();
+  this->publish_range_state_();
 }
 
 void BGT60TR13C::on_discard(const char *reason, Result result) {
@@ -237,6 +252,46 @@ void BGT60TR13C::update() {
   this->acquisition_.update();
 }
 
+void BGT60TR13C::publish_range_state_() {
+  const auto *processor = this->acquisition_.range_processor();
+  if (processor == nullptr)
+    return;
+
+  const auto &detection = processor->detection();
+#ifdef USE_SENSOR
+  if (this->range_motion_sensor_ != nullptr)
+    this->range_motion_sensor_->publish_state(detection.motion_amplitude);
+#endif
+  if (!detection.detected) {
+    if (!this->range_motion_detected_)
+      this->clear_range_state_();
+    return;
+  }
+
+  this->range_motion_detected_ = true;
+  this->set_timeout(RANGE_PRESENCE_TIMEOUT_ID, this->presence_timeout_ms_, [this]() { this->clear_range_state_(); });
+#ifdef USE_BINARY_SENSOR
+  if (this->presence_sensor_ != nullptr)
+    this->presence_sensor_->publish_state(true);
+#endif
+#ifdef USE_SENSOR
+  if (this->distance_sensor_ != nullptr)
+    this->distance_sensor_->publish_state(detection.distance_m);
+#endif
+}
+
+void BGT60TR13C::clear_range_state_() {
+  this->range_motion_detected_ = false;
+#ifdef USE_BINARY_SENSOR
+  if (this->presence_sensor_ != nullptr)
+    this->presence_sensor_->publish_state(false);
+#endif
+#ifdef USE_SENSOR
+  if (this->distance_sensor_ != nullptr && !std::isnan(this->distance_sensor_->get_raw_state()))
+    this->distance_sensor_->publish_state(NAN);
+#endif
+}
+
 void BGT60TR13C::diagnostic_update_() {
   uint32_t chip_id, sfctl, fstat;
   auto &protocol = this->acquisition_.protocol();
@@ -277,6 +332,9 @@ void BGT60TR13C::dump_config() {
         unsigned(this->fifo_threshold_),
         this->acquisition_.config().use_interrupt ? "interrupt + FSTAT watchdog" : "IRQ pin level + FSTAT poll",
         this->acquisition_.config().first_frame_timeout_ms);
+    if (this->acquisition_.range_processor() != nullptr)
+      ESP_LOGCONFIG(TAG, "  Range processing: one RX channel, bins %u-%u, %.3f m spacing", unsigned(this->min_bin_),
+                    unsigned(this->max_bin_), this->bin_spacing_m_);
     if (this->data_rate_ != spi::DATA_RATE_1MHZ)
       ESP_LOGW(TAG, "  SPI clock differs from the bench-verified 1 MHz");
   }
@@ -287,6 +345,11 @@ void BGT60TR13C::dump_config() {
   LOG_SENSOR("  ", "Frame rate", this->frame_rate_sensor_);
   LOG_SENSOR("  ", "Signal RMS", this->signal_rms_sensor_);
   LOG_SENSOR("  ", "Motion RMS", this->motion_rms_sensor_);
+  LOG_SENSOR("  ", "Distance", this->distance_sensor_);
+  LOG_SENSOR("  ", "Range motion", this->range_motion_sensor_);
+#endif
+#ifdef USE_BINARY_SENSOR
+  LOG_BINARY_SENSOR("  ", "Presence", this->presence_sensor_);
 #endif
 }
 
