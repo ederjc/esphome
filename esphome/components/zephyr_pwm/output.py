@@ -1,6 +1,7 @@
-from collections.abc import Callable, Hashable
+from collections.abc import Callable
 from dataclasses import dataclass, field
 import math
+import re
 from typing import Any
 
 from esphome import pins
@@ -17,7 +18,7 @@ from esphome.components.zephyr import (
     zephyr_variant,
     zephyr_variant_family_name,
 )
-from esphome.components.zephyr.const import KEY_BOARD
+from esphome.components.zephyr.const import CONF_OVERLAYS, KEY_BOARD
 from esphome.components.zephyr.dts_lookup import (
     dts_node_enabled,
     get_enabled_clock_consumers,
@@ -26,6 +27,7 @@ from esphome.components.zephyr.variants import PWMPinRoute
 import esphome.config_validation as cv
 from esphome.const import (
     CONF_ALLOW_OTHER_USES,
+    CONF_FRAMEWORK,
     CONF_FREQUENCY,
     CONF_ID,
     CONF_INVERTED,
@@ -243,18 +245,23 @@ _ROUTE_SEARCH_LIMIT = 100_000
 def _allocate_blocks_routed(
     zephyr_pwm_conf: list[ConfigType],
     routes: dict[int, tuple[PWMPinRoute, ...]],
-    clock_for: Callable[[PWMPinRoute, int], Hashable | None] = lambda route, _: 0,
+    clock_range: Callable[[PWMPinRoute, int], tuple[int, int] | None] = (
+        lambda route, _: (0, 0)
+    ),
     max_clocks: int | None = None,
-) -> tuple[list[PWMBlock], dict[int, PWMPinRoute], dict[int, Hashable]]:
+) -> tuple[list[PWMBlock], dict[int, PWMPinRoute], dict[int, int]]:
     """PSOC 6-style allocation: every block is a single-channel counter, and each
     pin is reachable from a few fixed counters. Give each pin its own counter.
 
-    clock_for(route, period_ns) returns the counter clock that route needs for
-    the period (blocks with equal clocks share one), or None when the route's
-    counter can't produce the period. At most max_clocks distinct clocks are
-    used. Pins are assigned in pin order, each to its first route in preference
-    order that still leaves a complete assignment, so the result does not depend
-    on the order of the configuration."""
+    clock_range(route, period_ns) returns the inclusive range of counter clock
+    ratios with which the route's counter can produce the period, lowest (finest
+    resolution) first, or None when it can't. Counters share a clock when their
+    ranges overlap; at most max_clocks clocks are used, and each gets the lowest
+    ratio that all of its counters accept. Pins are assigned in pin order, each
+    to its first option that still leaves a complete assignment, so the result
+    does not depend on the order of the configuration. Options that keep every
+    counter at its lowest ratio come first, in route preference order: sharing
+    a clock, then a new clock. Sharing a clock at a higher ratio comes last."""
     pins: list[tuple[int, int]] = []
     for cfg in zephyr_pwm_conf:
         pin_number = cfg[CONF_PIN][CONF_NUMBER]
@@ -265,12 +272,12 @@ def _allocate_blocks_routed(
         pins.append((pin_number, int(1e9 / cfg[CONF_FREQUENCY])))
     pins.sort()
 
-    candidates: list[list[tuple[PWMPinRoute, Hashable]]] = []
+    candidates: list[list[tuple[PWMPinRoute, tuple[int, int]]]] = []
     for pin_number, period_ns in pins:
         usable = [
-            (route, clock)
+            (route, ratios)
             for route in routes[pin_number]
-            if (clock := clock_for(route, period_ns)) is not None
+            if (ratios := clock_range(route, period_ns)) is not None
         ]
         if not usable:
             raise cv.Invalid(
@@ -285,7 +292,7 @@ def _allocate_blocks_routed(
         owner: dict[int, int] = {}
 
         def assign(index: int, seen: set[int]) -> bool:
-            for route, _clock in candidates[index]:
+            for route, _ratios in candidates[index]:
                 if route.block in taken or route.block in seen:
                     continue
                 seen.add(route.block)
@@ -302,34 +309,54 @@ def _allocate_blocks_routed(
             "to it already drive other zephyr_pwm pins"
         )
 
-    chosen: list[tuple[PWMPinRoute, Hashable]] = []
+    # Per pin: its route and clock index; per clock: the ratios all its
+    # counters accept.
+    chosen: list[tuple[PWMPinRoute, int]] = []
+    clocks: list[tuple[int, int]] = []
     taken: set[int] = set()
-    clock_users: dict[Hashable, int] = {}
     steps = 0
+
+    def options(index: int) -> list[tuple[PWMPinRoute, int, tuple[int, int]]]:
+        ranked = []
+        for preference, (route, (low, high)) in enumerate(candidates[index]):
+            if route.block in taken:
+                continue
+            for clock, (clock_low, clock_high) in enumerate(clocks):
+                shared = (max(low, clock_low), min(high, clock_high))
+                if shared[0] > shared[1]:
+                    continue
+                lossy = shared[0] != low or shared[0] != clock_low
+                key = (lossy, shared[0] if lossy else 0, preference)
+                ranked.append((key, route, clock, shared))
+            if max_clocks is None or len(clocks) < max_clocks:
+                ranked.append(((False, 0, preference), route, len(clocks), (low, high)))
+        ranked.sort(key=lambda option: option[0])
+        return [(route, clock, ratios) for _key, route, clock, ratios in ranked]
 
     def search(index: int) -> bool:
         nonlocal steps
         if index == len(pins):
             return True
-        for route, clock in candidates[index]:
+        for route, clock, ratios in options(index):
             steps += 1
             if steps > _ROUTE_SEARCH_LIMIT:
                 return False
-            new_clock = clock not in clock_users
-            if route.block in taken or (
-                new_clock and max_clocks is not None and len(clock_users) >= max_clocks
-            ):
-                continue
+            new_clock = clock == len(clocks)
+            previous = None if new_clock else clocks[clock]
+            if new_clock:
+                clocks.append(ratios)
+            else:
+                clocks[clock] = ratios
             taken.add(route.block)
-            clock_users[clock] = clock_users.get(clock, 0) + 1
             chosen.append((route, clock))
             if matchable(index + 1, taken) is None and search(index + 1):
                 return True
             chosen.pop()
             taken.discard(route.block)
-            clock_users[clock] -= 1
-            if not clock_users[clock]:
-                del clock_users[clock]
+            if previous is None:
+                clocks.pop()
+            else:
+                clocks[clock] = previous
         return False
 
     if not search(0):
@@ -345,7 +372,7 @@ def _allocate_blocks_routed(
 
     pwm_blocks: list[PWMBlock] = []
     pin_routes: dict[int, PWMPinRoute] = {}
-    block_clocks: dict[int, Hashable] = {}
+    block_clocks: dict[int, int] = {}
     for (pin_number, period_ns), (route, clock) in sorted(
         zip(pins, chosen, strict=True), key=lambda item: item[1][0].block
     ):
@@ -353,7 +380,7 @@ def _allocate_blocks_routed(
             PWMBlock(id=route.block, period_ns=period_ns, pins=[pin_number])
         )
         pin_routes[pin_number] = route
-        block_clocks[route.block] = clock
+        block_clocks[route.block] = clocks[clock][0]
     return pwm_blocks, pin_routes, block_clocks
 
 
@@ -510,26 +537,30 @@ _PSOC6_CLK_PERI_HZ = 100_000_000
 _PSOC6_MAX_DIV = 1 << 16
 
 
-def _psoc6_counter_clock_div(route: PWMPinRoute, period_ns: int) -> int | None:
-    """The clk_peri division ratio that fits period_ns into the route's counter
-    with the finest resolution, or None if no ratio does."""
+def _psoc6_clock_div_range(
+    route: PWMPinRoute, period_ns: int
+) -> tuple[int, int] | None:
+    """The clk_peri division ratios that fit period_ns into the route's counter
+    with at least 2 counts, lowest first, or None if none does."""
     bits = zephyr_variant().pwm_counter_bits[route.block]
     cycles = _PSOC6_CLK_PERI_HZ * period_ns / 1e9
-    div = max(1, math.ceil(cycles / ((1 << bits) - 1)))
-    if div > _PSOC6_MAX_DIV or cycles / div < 2:
+    low = max(1, math.ceil(cycles / ((1 << bits) - 1)))
+    high = min(_PSOC6_MAX_DIV, math.floor(cycles / 2))
+    if low > high:
         return None
-    return div
+    return low, high
 
 
 def _psoc6_allocate(
     zephyr_pwm_conf: list[ConfigType], dividers: list[str]
 ) -> tuple[list[PWMBlock], dict[int, PWMPinRoute], dict[int, tuple[str, int]]]:
     """Routed allocation whose routes are limited to the counters that can
-    produce each frequency, with one of dividers per distinct division ratio."""
+    produce each frequency, with one of dividers per distinct division ratio;
+    counters whose ratio ranges overlap share a divider when there are too few."""
     pwm_blocks, pin_routes, divs = _allocate_blocks_routed(
         zephyr_pwm_conf,
         zephyr_variant().pwm_pin_routes,
-        _psoc6_counter_clock_div,
+        _psoc6_clock_div_range,
         len(dividers),
     )
     divider_for = dict(zip(sorted(set(divs.values())), dividers, strict=False))
@@ -539,13 +570,21 @@ def _psoc6_allocate(
 
 def _psoc6_free_dividers() -> list[str]:
     """The variant's pwm_clock_dividers that the board devicetree neither enables
-    nor assigns to a node, so the PWM overlay can set their ratio."""
+    nor assigns to a node, and that the `framework: overlays: app:` overlay does
+    not mention, so the PWM overlay can set their ratio without changing a
+    divider that the user configures."""
     board = zephyr_data()[KEY_BOARD]
     assigned = get_enabled_clock_consumers(board)
+    platform_conf = fv.full_config.get().get(CORE.target_platform) or {}
+    app_overlay = (
+        platform_conf.get(CONF_FRAMEWORK, {}).get(CONF_OVERLAYS, {}).get("app", "")
+    )
     return [
         label
         for label in zephyr_variant().pwm_clock_dividers
-        if label not in assigned and not dts_node_enabled(board, label)
+        if label not in assigned
+        and not dts_node_enabled(board, label)
+        and not re.search(rf"\b{label}\b", app_overlay)
     ]
 
 

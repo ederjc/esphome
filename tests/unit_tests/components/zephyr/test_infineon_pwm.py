@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from types import SimpleNamespace
 
 import pytest
@@ -17,8 +18,15 @@ from esphome.components.zephyr_pwm.output import (
     _psoc6_free_dividers,
 )
 import esphome.config_validation as cv
-from esphome.const import CONF_FREQUENCY, CONF_NUMBER, CONF_PIN
+from esphome.const import (
+    CONF_FREQUENCY,
+    CONF_NUMBER,
+    CONF_PIN,
+    KEY_CORE,
+    KEY_TARGET_PLATFORM,
+)
 from esphome.core import CORE, EsphomeError
+import esphome.final_validate as fv
 from tests.unit_tests.components.zephyr.zephyr_state import VARIANTS, empty_zephyr_data
 
 VARIANT = VARIANTS["CY8C624A"]
@@ -150,19 +158,44 @@ def test_allocation_does_not_depend_on_the_configuration_order(
     }
 
 
-def test_routes_change_to_fit_the_free_dividers() -> None:
-    """With one free divider, P9.6 leaves the 32-bit counter (ratio 1) so that
-    both pins share ratio 2 on 16-bit counters."""
-    blocks, _ = _allocate_conf(_pins(P9_6, P10_4), ["peri0_group0_16bit_9"])
-    assert {block.id: block.pins for block in blocks} == {8: [P10_4], 9: [P9_6]}
-    assert set(_get_data().block_clocks.values()) == {("peri0_group0_16bit_9", 2)}
+def test_counters_share_a_divider_when_their_ratios_overlap() -> None:
+    """With one free divider, P9.6 at 1 kHz (32-bit, ratios 1 to 50000) and P10.4
+    at 4 Hz (16-bit, ratios 382 to 65536) share ratio 382: 261 and 65445 counts."""
+    blocks, _ = _allocate_conf(
+        [
+            {CONF_PIN: {CONF_NUMBER: P9_6}, CONF_FREQUENCY: 1000.0},
+            {CONF_PIN: {CONF_NUMBER: P10_4}, CONF_FREQUENCY: 4.0},
+        ],
+        ["peri0_group0_16bit_9"],
+    )
+    assert {block.id: block.pins for block in blocks} == {0: [P9_6], 8: [P10_4]}
+    assert _get_data().block_clocks == {
+        0: ("peri0_group0_16bit_9", 382),
+        8: ("peri0_group0_16bit_9", 382),
+    }
 
 
-def test_too_many_distinct_ratios_for_the_free_dividers_is_rejected() -> None:
+def test_a_free_divider_is_preferred_over_a_coarser_shared_ratio() -> None:
+    _allocate_conf(
+        [
+            {CONF_PIN: {CONF_NUMBER: P9_6}, CONF_FREQUENCY: 1000.0},
+            {CONF_PIN: {CONF_NUMBER: P10_4}, CONF_FREQUENCY: 4.0},
+        ]
+    )
+    assert _get_data().block_clocks == {
+        0: ("peri0_group0_16bit_15", 1),
+        8: ("peri0_group0_16bit_14", 382),
+    }
+
+
+def test_disjoint_ratios_for_too_few_dividers_are_rejected() -> None:
+    """Only one of P9.6 and P10.4 gets TCPWM0 counter 0; the other needs a
+    16-bit counter at 4 Hz (ratio 382 or more), P6.0 at 1 MHz at most 50."""
     with pytest.raises(cv.Invalid, match="more than the 1 free PWM counter clocks"):
         _allocate_conf(
             [
-                {CONF_PIN: {CONF_NUMBER: P9_6}, CONF_FREQUENCY: 1000.0},
+                {CONF_PIN: {CONF_NUMBER: P6_0}, CONF_FREQUENCY: 1e6},
+                {CONF_PIN: {CONF_NUMBER: P9_6}, CONF_FREQUENCY: 4.0},
                 {CONF_PIN: {CONF_NUMBER: P10_4}, CONF_FREQUENCY: 4.0},
             ],
             ["peri0_group0_16bit_9"],
@@ -174,17 +207,30 @@ def kit(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """The cy8ckit_062s2_ai's SCB1 UART on P10.0/P10.1, console on SCB5."""
     CORE.config = {"logger": {"hardware_uart": "UART0"}}
 
-    def node(labels, *pinmux, status="okay"):
+    def node(labels, *pinmux, status="okay", buses=()):
         conf = SimpleNamespace(
             props={"pinmux": SimpleNamespace(val=list(pinmux))}, children={}
         )
         pinctrls = [SimpleNamespace(conf_nodes=[conf])] if pinmux else []
-        return SimpleNamespace(labels=labels, status=status, pinctrls=pinctrls)
+        return SimpleNamespace(
+            labels=labels, status=status, pinctrls=pinctrls, buses=list(buses)
+        )
 
     edt = SimpleNamespace(
         scc_order=[
-            node(["scb1", "uart1"], 10 | 0 << 8 | 18 << 16, 10 | 1 << 8 | 18 << 16),
+            node(
+                ["scb1", "uart1"],
+                10 | 0 << 8 | 18 << 16,
+                10 | 1 << 8 | 18 << 16,
+                buses=["uart"],
+            ),
             node(["counter0_6"], status="disabled"),
+            node(
+                ["scb0", "i2c0"],
+                0 | 2 << 8 | 19 << 16,
+                0 | 3 << 8 | 19 << 16,
+                buses=["i2c"],
+            ),
         ]
     )
     for entry in edt.scc_order:
@@ -222,10 +268,34 @@ def test_wifi_pins_are_rejected_when_wifi_is_configured(kit: SimpleNamespace) ->
         _psoc6_claim_pin("pwm0_0", P2_5)
 
 
+@pytest.fixture
+def full_config() -> Iterator[dict]:
+    config: dict = {"infineon": {"framework": {"overlays": {}}}}
+    CORE.data.setdefault(KEY_CORE, {})[KEY_TARGET_PLATFORM] = "infineon"
+    token = fv.full_config.set(config)
+    yield config
+    fv.full_config.reset(token)
+
+
+def test_free_dividers_skip_the_ones_the_app_overlay_uses(
+    kit: SimpleNamespace, full_config: dict
+) -> None:
+    full_config["infineon"]["framework"]["overlays"]["app"] = (
+        '&peri0_group0_16bit_15 { status = "okay"; clock-div = <4>; };\n'
+        "&scb3 { clocks = <&peri0_group0_16bit_12>; };"
+    )
+    assert _psoc6_free_dividers() == [
+        label
+        for label in DIVIDERS
+        if label not in ("peri0_group0_16bit_15", "peri0_group0_16bit_12")
+    ]
+
+
+@pytest.mark.usefixtures("full_config")
 def test_free_dividers_skip_the_ones_the_board_uses(kit: SimpleNamespace) -> None:
     def labeled(label: str, status: str = "disabled", props: dict | None = None):
         return SimpleNamespace(
-            labels=[label], status=status, pinctrls=[], props=props or {}
+            labels=[label], status=status, pinctrls=[], props=props or {}, buses=[]
         )
 
     divider_14 = labeled("peri0_group0_16bit_14")
