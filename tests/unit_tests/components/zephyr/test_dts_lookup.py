@@ -36,6 +36,7 @@ from esphome.components.zephyr.dts_lookup import (
     get_can_controller_labels,
     get_console_uart_label,
     get_i2c_controller_labels,
+    get_labels_changed_by_overlay,
     get_pinctrl_group_property,
     get_pinctrl_states,
     get_rng_node_label,
@@ -1460,6 +1461,54 @@ def test_get_edt_fails_on_an_unknown_revision(
     ):
         _get_edt("actinius_icarus@0.1.0/nrf9160/ns")
     assert edt_texts == []
+
+
+def test_get_edt_appends_the_app_overlay_after_the_board(
+    edt_texts: list[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (tmp_path / "boards" / "espressif" / "my_board").mkdir(parents=True)
+    (tmp_path / "boards" / "espressif" / "my_board" / "my_board.dts").write_text(
+        "/* base */"
+    )
+    monkeypatch.setattr(dts_lookup, "get_zephyr_base", lambda: tmp_path)
+    CORE.data[KEY_ZEPHYR] = empty_zephyr_data()
+
+    board_edt = _get_edt("my_board")
+    merged_edt = _get_edt("my_board", "&n { };")
+
+    assert merged_edt is not board_edt
+    assert _get_edt("my_board", "&n { };") is merged_edt
+    assert edt_texts == ["/* base */", "/* base */\n&n { };"]
+
+
+def test_labels_changed_by_overlay_compare_values_across_trees(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nodes compare by path, so the same reference parsed twice is unchanged."""
+
+    def node(path: str, status: str = "okay", **props: Any) -> SimpleNamespace:
+        return SimpleNamespace(
+            path=path,
+            labels=[path[1:]],
+            status=status,
+            props={name: SimpleNamespace(val=val) for name, val in props.items()},
+        )
+
+    def tree(div: int, *extra: SimpleNamespace) -> SimpleNamespace:
+        divider = node("/div", "disabled", **{"clock-div": div})
+        clocks = [SimpleNamespace(controller=divider, data={"cell": 0})]
+        return SimpleNamespace(
+            scc_order=[divider, node("/scb3", clocks=clocks), node("/gpio"), *extra]
+        )
+
+    base, merged = tree(1), tree(8, node("/extra"))
+    monkeypatch.setattr(
+        dts_lookup, "_get_edt", lambda board, app="": merged if app else base
+    )
+    assert get_labels_changed_by_overlay("b", "/* app */") == {"div", "extra"}
+    assert get_labels_changed_by_overlay("b", "") == set()
 
 
 def test_get_edt_ignores_revision_when_board_has_none(
