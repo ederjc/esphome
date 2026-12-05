@@ -2119,9 +2119,12 @@ def upload_program(config: ConfigType, args, host: str) -> bool:
 
     if host == "PYOCD" or get_port_type(host) in (PortType.SERIAL, PortType.BOOTSEL):
         from .build_zephyr import check_bootloader_built
+        from .mcuboot import check_signed_images_validated
 
-        # Every non-OTA path writes the bootloader too
+        # Every non-OTA path writes the bootloader too, and an MCUboot app only
+        # signed and checked
         check_bootloader_built(CORE.relative_build_path(".west_build"))
+        check_signed_images_validated(CORE.relative_build_path(".west_build"))
 
     if host == "BOOTSEL":
         upload_bootsel = _family_hook("upload_bootsel")
@@ -2245,7 +2248,13 @@ def run_compile(args: object, config: ConfigType) -> bool:
         install_git_modules,
         install_toolchain,
     )
-    from .mcuboot import check_mcuboot_swap_limit, invalidate_signed_images  # noqa: PLC0415
+    from .mcuboot import (  # noqa: PLC0415
+        VALIDATED_IMAGES,
+        check_mcuboot_swap_limit,
+        invalidate_signed_images,
+        is_mcuboot_build,
+        mark_signed_images_validated,
+    )
     from .toolchain import get_idedata  # noqa: PLC0415
 
     variant = zephyr_variant_name()
@@ -2331,6 +2340,9 @@ def run_compile(args: object, config: ConfigType) -> bool:
         west_args=west_args,
         cmake_args=cmake_args,
     )
+    app_dir = Path(CORE.firmware_bin).parent
+    # Only this build's checks can validate its images
+    (app_dir / VALIDATED_IMAGES).unlink(missing_ok=True)
     if not run_command_ok(
         west_cmd, env=env, stream_output=True, cwd=str(framework_path)
     ):
@@ -2341,9 +2353,11 @@ def run_compile(args: object, config: ConfigType) -> bool:
         check_mcuboot_swap_limit(build_dir, CORE.firmware_bin)
         if (post_build := _variant_hook("post_build")) is not None:
             post_build(python_executable, env)
+        if is_mcuboot_build(app_dir):
+            mark_signed_images_validated(app_dir)
     except BaseException:
         # Nothing that failed a check may be flashed or uploaded
-        invalidate_signed_images(Path(CORE.firmware_bin).parent)
+        invalidate_signed_images(app_dir)
         raise
 
     warn_if_idedata_missing(get_idedata)

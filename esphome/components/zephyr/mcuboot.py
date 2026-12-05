@@ -11,6 +11,8 @@ time on every platform, not just Zephyr.
 """
 
 from collections.abc import Callable
+import hashlib
+import json
 import logging
 from pathlib import Path
 import shlex
@@ -697,8 +699,10 @@ def check_mcuboot_swap_limit(build_dir: Path, image: Path) -> None:
 
 
 def invalidate_signed_images(app_dir: Path) -> None:
-    """Delete the signed images and the factory HEX of a build that failed its
-    checks, so neither the dashboard nor an upload can deploy them."""
+    """Delete the signed images, the factory HEX and their validation record of a
+    build that failed its checks, so neither the dashboard nor an upload can deploy
+    them."""
+    (app_dir / VALIDATED_IMAGES).unlink(missing_ok=True)
     for image in (*app_dir.glob("zephyr.signed*"), app_dir / FACTORY_HEX):
         if image.suffix in (".bin", ".hex"):
             image.unlink(missing_ok=True)
@@ -815,3 +819,58 @@ def verify_signed_images(
                 f"{image} has no valid signature by the MCUboot key {key}"
             )
     _LOGGER.info("Verified the signed images against the MCUboot key %s", key)
+
+
+# The images of an MCUboot build that passed every build check, with their SHA-256
+VALIDATED_IMAGES = "esphome-validated.json"
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def mark_signed_images_validated(app_dir: Path) -> None:
+    """Record the signed images and any factory HEX as having passed the checks."""
+    for name in SIGNED_IMAGES:
+        if not (app_dir / name).is_file():
+            raise EsphomeError(f"{app_dir / name} not found")
+    names = [*SIGNED_IMAGES]
+    if (app_dir / FACTORY_HEX).is_file():
+        names.append(FACTORY_HEX)
+    (app_dir / VALIDATED_IMAGES).write_text(
+        json.dumps({name: _sha256(app_dir / name) for name in names}, indent=2),
+        encoding="utf-8",
+    )
+
+
+def validated_images(app_dir: Path) -> set[str]:
+    """The images in app_dir that are unchanged since they passed the checks."""
+    try:
+        recorded = json.loads((app_dir / VALIDATED_IMAGES).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    if not isinstance(recorded, dict):
+        return set()
+    return {
+        name
+        for name, digest in recorded.items()
+        if name in (*SIGNED_IMAGES, FACTORY_HEX)
+        and (app_dir / name).is_file()
+        and _sha256(app_dir / name) == digest
+    }
+
+
+def check_signed_images_validated(build_dir: Path) -> None:
+    """Fail before any flash of an MCUboot build without validated signed images.
+
+    A west flash runner falls back to the unsigned zephyr.hex or zephyr.elf, which
+    MCUboot refuses to boot, once the signed images are gone.
+    """
+    app_dir = build_dir / "zephyr" / "zephyr"
+    if is_mcuboot_build(app_dir) and not set(SIGNED_IMAGES) <= validated_images(
+        app_dir
+    ):
+        raise EsphomeError(
+            f"{app_dir} has no signed images that passed the build checks, and "
+            "MCUboot does not boot the unsigned app; recompile before flashing"
+        )

@@ -19,8 +19,12 @@ from esphome.components.zephyr.build_zephyr import (
     generate_cmake_lists,
     resolve_dev_id,
     run_west_blobs_fetch,
+    run_west_flash,
+    run_west_flash_generic,
+    run_west_flash_pyocd,
     west_build_command,
 )
+from esphome.components.zephyr.mcuboot import mark_signed_images_validated
 from esphome.core import CORE, EsphomeError
 
 # ---------------------------------------------------------------------------
@@ -305,6 +309,57 @@ def test_check_bootloader_built_without_mcuboot(tmp_path: Path) -> None:
     _domains(tmp_path, "zephyr")
     check_bootloader_built(tmp_path)
     check_bootloader_built(tmp_path / "never-built")
+
+
+_RUNNERS = [
+    lambda build_dir: run_west_flash(Path("py"), Path("ws"), {}, build_dir, "/dev/x"),
+    lambda build_dir: run_west_flash_generic(Path("py"), Path("ws"), {}, build_dir),
+    lambda build_dir: run_west_flash_pyocd(Path("py"), Path("ws"), {}, build_dir),
+]
+
+
+def _app(build_dir: Path, *images: str, mcuboot: bool = True) -> Path:
+    app_dir = build_dir / "zephyr" / "zephyr"
+    app_dir.mkdir(parents=True)
+    (app_dir / ".config").write_text(
+        f"CONFIG_BOOTLOADER_MCUBOOT={'y' if mcuboot else 'n'}\n"
+    )
+    for name in ("zephyr.elf", "zephyr.hex", *images):
+        (app_dir / name).write_text(name)
+    return app_dir
+
+
+@pytest.mark.parametrize("flash", _RUNNERS)
+@pytest.mark.parametrize(
+    "images",
+    [(), ("zephyr.signed.bin", "zephyr.signed.hex")],
+    ids=["none", "unchecked"],
+)
+def test_west_flash_refuses_mcuboot_apps_without_checked_images(
+    tmp_path: Path, flash: Any, images: tuple[str, ...]
+) -> None:
+    _app(tmp_path, *images)
+    with (
+        patch("esphome.components.zephyr.build_zephyr.run_command_ok") as run,
+        pytest.raises(EsphomeError, match="recompile before flashing"),
+    ):
+        flash(tmp_path)
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize("flash", _RUNNERS)
+@pytest.mark.parametrize("mcuboot", [True, False])
+def test_west_flash_flashes_checked_mcuboot_apps_and_other_apps(
+    tmp_path: Path, flash: Any, mcuboot: bool
+) -> None:
+    app_dir = _app(tmp_path, "zephyr.signed.bin", "zephyr.signed.hex", mcuboot=mcuboot)
+    if mcuboot:
+        mark_signed_images_validated(app_dir)
+    with patch(
+        "esphome.components.zephyr.build_zephyr.run_command_ok", return_value=True
+    ) as run:
+        assert flash(tmp_path)
+    run.assert_called_once()
 
 
 # ---------------------------------------------------------------------------
