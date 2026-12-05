@@ -82,7 +82,8 @@ of the ADC's `channel@2`.
 
 P10.4 and P10.5 fail compilation while a `microphone: platform: zephyr_dmic`
 is configured: that driver uses `pdm0` whether or not the board enables it.
-The variant's `component_pins` lists these pins and the Wi-Fi pins.
+The variant's `component_pins` lists these pins, the Wi-Fi pins and the
+Bluetooth pins.
 
 ### Range and scaling
 
@@ -182,7 +183,9 @@ carries the requested duty cycle. As for the ADC, enabled board nodes whose
 pinctrl claims the pin (for example SCB1 on P10.0/P10.1) are disabled, and a
 UART, I2C or SPI controller that ESPHome uses is an error. So are the Wi-Fi pins (SDIO on P2.0
 to P2.5, `WL_REG_ON` on P2.6 and host wake on P4.1) when `wifi:` is
-configured, and P10.4/P10.5 with a `zephyr_dmic` microphone. A counter that the
+configured, the Bluetooth pins (SCB2 HCI UART on P3.0 to P3.3 and `BT_REG_ON`
+on P3.4) when `zephyr_ble_tracker:` or `zephyr_ble_server:` is configured, and
+P10.4/P10.5 with a `zephyr_dmic` microphone. A counter that the
 board devicetree enables as a legacy `infineon,counter` (`counterB_N`) is also
 an error. The allocation skips the counters whose `pwmB_N` or `tcpwmB_N` the
 `framework: overlays: app:` text names, so the overlay keeps them; when it

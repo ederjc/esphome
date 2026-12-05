@@ -101,6 +101,9 @@ VARIANT = ZephyrVariant(
         "wifi": (*range(2 * 8, 2 * 8 + 7), 4 * 8 + 1),
         # pdm0 clock and data on P10.4 and P10.5
         "microphone.zephyr_dmic": (10 * 8 + 4, 10 * 8 + 5),
+        # Bluetooth HCI UART (SCB2) on P3.0-P3.3 and BT_REG_ON P3.4 (_BT_OVERLAY)
+        "zephyr_ble_tracker": tuple(range(3 * 8, 3 * 8 + 5)),
+        "zephyr_ble_server": tuple(range(3 * 8, 3 * 8 + 5)),
     },
     watchdog_max_timeout_ms=6000,
     transports=frozenset({"wifi", "ble"}),

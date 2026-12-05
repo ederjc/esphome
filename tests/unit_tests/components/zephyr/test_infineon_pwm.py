@@ -369,6 +369,18 @@ def test_wifi_pins_are_rejected_when_wifi_is_configured(kit: SimpleNamespace) ->
         _psoc6_claim_pin("pwm0_0", P2_5)
 
 
+def test_bluetooth_pins_are_rejected_when_ble_is_configured(
+    kit: SimpleNamespace,
+) -> None:
+    """BT_REG_ON on P3.4 is a GPIO of ESPHome's Bluetooth overlay, not pinctrl."""
+    p3_4 = 3 * 8 + 4
+    _allocate(p3_4)
+    _psoc6_claim_pin("pwm0_4", p3_4)
+    CORE.config["zephyr_ble_tracker"] = {}
+    with pytest.raises(EsphomeError, match="P3.4 is used by 'zephyr_ble_tracker'"):
+        _psoc6_claim_pin("pwm0_4", p3_4)
+
+
 @pytest.mark.parametrize("i2c", [{}, {"dts_node_override": "scb0"}])
 def test_pins_of_the_configured_i2c_bus_are_rejected(
     kit: SimpleNamespace, i2c: dict
