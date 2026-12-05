@@ -132,8 +132,8 @@ void DeepSleepComponent::deep_sleep_() {
       }
 #endif
     }
-    // Waits in RAM; the wakeup pin or another thread ends the wait early
-    void wait(uint32_t ms) {
+    // Lets the wakeup pin end a wait early
+    void watch_wakeup_pin() {
 #ifdef USE_DEEP_SLEEP_ZEPHYR_WAKEUP_PIN
       // The edge is the logical one, the pin applies its own inversion
       this->self->wakeup_pin_->attach_interrupt(wakeup_pin_isr, static_cast<void *>(nullptr),
@@ -141,10 +141,25 @@ void DeepSleepComponent::deep_sleep_() {
                                                     ? gpio::INTERRUPT_RISING_EDGE
                                                     : gpio::INTERRUPT_FALLING_EDGE);
 #endif
-      const bool woke = wakeable_delay_feed_wdt(ms);
+    }
+    void unwatch_wakeup_pin() {
 #ifdef USE_DEEP_SLEEP_ZEPHYR_WAKEUP_PIN
       this->self->wakeup_pin_->detach_interrupt();
 #endif
+    }
+    bool wakeup_pin_active() {
+#ifdef USE_DEEP_SLEEP_ZEPHYR_WAKEUP_PIN
+      // digital_read() is logical, like the wake level
+      if (this->self->wakeup_pin_->digital_read() == this->level) {
+        ESP_LOGD(TAG, "Wakeup pin already active");
+        return true;
+      }
+#endif
+      return false;
+    }
+    // Waits in RAM; another thread, or the watched wakeup pin, ends the wait early
+    void wait(uint32_t ms) {
+      const bool woke = wakeable_delay_feed_wdt(ms);
       if (woke) {
         ESP_LOGD(TAG, "Woken up by another thread");
       } else {
@@ -184,7 +199,9 @@ void DeepSleepComponent::deep_sleep_() {
     ZephyrWakeRtc rtc;
     rtc_wake_sleep(rtc, chip, ms);
 #else
+    chip.watch_wakeup_pin();
     chip.wait(ms);
+    chip.unwatch_wakeup_pin();
 #endif
     return;
   }
@@ -200,7 +217,9 @@ void DeepSleepComponent::deep_sleep_() {
   chip.arm_wakeup_pin();
   sys_poweroff();
 #else
+  chip.watch_wakeup_pin();
   chip.wait(UINT32_MAX);
+  chip.unwatch_wakeup_pin();
 #endif
 }
 

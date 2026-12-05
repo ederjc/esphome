@@ -125,6 +125,8 @@ struct FakeChip {
   bool locked{false};
   int report_err{0};
   uint32_t waited_ms{0};
+  bool pin_active{false};
+  bool watching{false};
 
   void arm_wakeup_pin() { this->steps.emplace_back("arm pin"); }
   unsigned int lock() {
@@ -139,7 +141,22 @@ struct FakeChip {
     EXPECT_TRUE(this->locked);
     this->steps.emplace_back("power off");
   }
+  void watch_wakeup_pin() {
+    this->steps.emplace_back("watch pin");
+    this->watching = true;
+  }
+  void unwatch_wakeup_pin() {
+    this->steps.emplace_back("unwatch pin");
+    this->watching = false;
+  }
+  bool wakeup_pin_active() {
+    // Sampled only once an edge would be caught
+    EXPECT_TRUE(this->watching);
+    this->steps.emplace_back("sample pin");
+    return this->pin_active;
+  }
   void wait(uint32_t ms) {
+    EXPECT_TRUE(this->watching);
     this->steps.emplace_back("wait");
     this->waited_ms = ms;
   }
@@ -168,7 +185,7 @@ TEST(RtcWakeSleep, WaitsForTheWakeupPinWhenTheAlarmCannotBeSet) {
   rtc.alarm_err = -ENOTSUP;
   FakeChip chip;
   rtc_wake_sleep(rtc, chip, 10'000);
-  EXPECT_EQ(chip.steps, (Steps{"arm failed", "wait", "restart"}));
+  EXPECT_EQ(chip.steps, (Steps{"arm failed", "watch pin", "sample pin", "wait", "unwatch pin", "restart"}));
   EXPECT_EQ(chip.waited_ms, 10'000u);
   EXPECT_EQ(chip.report_err, -ENOTSUP);
 }
@@ -186,10 +203,21 @@ TEST(RtcWakeSleep, WaitsForTheWakeupPinWhenTheCheckFails) {
   } rtc;
   FakeChip chip;
   rtc_wake_sleep(rtc, chip, 2'000);
-  EXPECT_EQ(chip.steps, (Steps{"arm pin", "check failed", "wait", "restart"}));
+  EXPECT_EQ(chip.steps,
+            (Steps{"arm pin", "check failed", "watch pin", "sample pin", "wait", "unwatch pin", "restart"}));
   EXPECT_EQ(chip.waited_ms, 2'000u);
   EXPECT_EQ(chip.report_err, -EIO);
   EXPECT_FALSE(chip.locked);
+}
+
+TEST(RtcWakeSleep, RestartsAtOnceWhenTheWakeupPinIsAlreadyHeld) {
+  // An active-low INT held low before the interrupt was installed has no edge left to end the wait
+  FakeRtc rtc;
+  rtc.alarm_err = -ENOTSUP;
+  FakeChip chip;
+  chip.pin_active = true;
+  rtc_wake_sleep(rtc, chip, 10'000);
+  EXPECT_EQ(chip.steps, (Steps{"arm failed", "watch pin", "sample pin", "unwatch pin", "restart"}));
 }
 
 TEST(RtcWakeSleep, RestartsAtOnceOnceTheDeadlinePassed) {

@@ -56,7 +56,11 @@ enum class RtcWakeFallback : uint8_t {
 /// - `void arm_wakeup_pin()`: lets any wakeup pin wake the chip from power-off as well;
 /// - `unsigned int lock()` and `void unlock(unsigned int)`: lock and restore interrupts;
 /// - `void power_off()`: does not return on the chip;
-/// - `void wait(uint32_t ms)`: waits in RAM, ended early by any wakeup pin or wake request;
+/// - `void watch_wakeup_pin()` and `void unwatch_wakeup_pin()`: install and remove the interrupt by which an edge of
+/// any
+///   wakeup pin to its wake level ends `wait()`;
+/// - `bool wakeup_pin_active()`: whether a wakeup pin is already at its wake level;
+/// - `void wait(uint32_t ms)`: waits in RAM, ended early by a wake request;
 /// - `void restart()`: does not return on the chip;
 /// - `void report(RtcWakeFallback, int err)`: logs why the chip did not power off.
 template<typename Rtc, typename Chip> void rtc_wake_sleep(Rtc &rtc, Chip &chip, uint32_t ms) {
@@ -85,7 +89,13 @@ template<typename Rtc, typename Chip> void rtc_wake_sleep(Rtc &rtc, Chip &chip, 
     }
     chip.report(RtcWakeFallback::CHECK_FAILED, err);
   }
-  chip.wait(ms);
+  // A wakeup pin already at its wake level has no edge left to end the wait. Sampling after the interrupt is installed
+  // misses no assertion: an earlier one is sampled, a later one raises the interrupt.
+  chip.watch_wakeup_pin();
+  if (!chip.wakeup_pin_active()) {
+    chip.wait(ms);
+  }
+  chip.unwatch_wakeup_pin();
   chip.restart();
 }
 

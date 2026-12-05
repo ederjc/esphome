@@ -183,8 +183,11 @@ The `infineon` platform now sets `HAS_POWEROFF`,
 - **If the alarm cannot be set,** the error is logged. Causes include no WCO
   (`-ENOTSUP`) or an alarm that did not synchronize (`-EIO`). The device waits
   in RAM for the duration and then restarts. Components are already shut down
-  at that point. A `wakeup_pin` ends this wait early, as it does on platforms
-  without RTC wakeup, and the device then restarts as well.
+  at that point. A `wakeup_pin` ends this wait early, and the device then
+  restarts as well. `deep_sleep` installs the pin's edge interrupt first and
+  then samples the pin. If the pin is already at its wake level, for example
+  an active-low INT held low, it logs `Wakeup pin already active` and restarts
+  without waiting.
 - **Teardown.** Components shut down before a timed sleep as well, because a
   timed sleep now ends in a reset.
 - **`wakeup_pin`.** Validation accepts only P0.4 (Hibernate wakeup pin 1) and
@@ -285,7 +288,8 @@ host:
   check, including a deadline that passes while arming. A fake chip covers the
   sleep sequence: power-off with the wakeup pin armed, a restart once the
   deadline passed, and the wait that a wakeup pin can end after an alarm or
-  check failure.
+  check failure. This includes a pin already held at its wake level, which
+  is sampled after the interrupt is installed and skips the wait.
 - `tests/components/zephyr_rtc/test_epoch.cpp` covers the 32-bit timestamp
   range, including `UINT32_MAX + 1` and 2107-01-01.
 
