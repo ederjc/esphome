@@ -664,20 +664,30 @@ def _psoc6_configured_counter(edt: Any, changed: set[str], label: str) -> str | 
     return None
 
 
-def _psoc6_pre_pwm_edt() -> Any:
+def _psoc6_pre_pwm_edt(zephyr_pwm_conf: list[ConfigType], reserved: set[int]) -> Any:
     """The application devicetree without the PWM overlay, as far as code
     generation has produced it: the board, the component fragments so far and
     `framework: overlays: app:`, which is appended at the end of code
-    generation. Placeholder nodes stand in for the PWM pinctrl nodes, so that
-    references from that overlay to their labels resolve."""
-    platform_conf = CORE.config[CORE.target_platform]
+    generation. Placeholder nodes stand in for the pinctrl nodes of the
+    counters that the pins may get (those that reach them, but not reserved)
+    and that overlay doesn't label itself, so that its references to them
+    resolve."""
+    app_overlay = _psoc6_app_overlay(CORE.config[CORE.target_platform])
+    labels = _pwm_node_labels()
+    pin_routes = zephyr_variant().pwm_pin_routes
+    blocks = {
+        route.block
+        for cfg in zephyr_pwm_conf
+        for route in pin_routes.get(cfg[CONF_PIN][CONF_NUMBER], ())
+        if route.block not in reserved
+    }
+    names = [f"{labels[block]}_default_custom" for block in sorted(blocks)]
     placeholders = "".join(
-        f"\n  {label}_default_custom: {label}_default_custom {{ pinmux = <0>; }};"
-        for label in _pwm_node_labels()
+        f"\n  {name}: {name} {{ pinmux = <0>; }};"
+        for name in names
+        if not re.search(rf"\b{name}\s*:", app_overlay)
     )
-    return get_app_edt(
-        f"{_psoc6_app_overlay(platform_conf)}\n&pinctrl {{{placeholders}\n}};"
-    )
+    return get_app_edt(f"{app_overlay}\n&pinctrl {{{placeholders}\n}};")
 
 
 def _psoc6_allocate_for_board() -> None:
@@ -688,10 +698,10 @@ def _psoc6_allocate_for_board() -> None:
     if (zephyr_pwm_conf := data.psoc6_conf) is None:
         return
     data.psoc6_conf = None
-    platform_conf = CORE.config[CORE.target_platform]
-    edt = _psoc6_pre_pwm_edt()
+    named = _psoc6_reserved_counters(CORE.config[CORE.target_platform])
+    edt = _psoc6_pre_pwm_edt(zephyr_pwm_conf, named)
     changed = get_labels_changed_from_board(zephyr_data()[KEY_BOARD], edt)
-    reserved = _psoc6_reserved_counters(platform_conf) | {
+    reserved = named | {
         block
         for block, label in enumerate(_pwm_node_labels())
         if _psoc6_configured_counter(edt, changed, label)

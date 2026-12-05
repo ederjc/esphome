@@ -238,7 +238,10 @@ run time. ESPHome never changes the ratio of an existing consumer:
   the result.
 
 Both read that devicetree with pinctrl nodes `pwmB_N_default_custom` appended,
-so the app overlay may refer to them, for example from `aliases`.
+so the app overlay may refer to them, for example from `aliases`. These nodes
+are only added for the counters the pins may get, and only for labels that the
+app overlay doesn't define. An app overlay that keeps `pwm0_0` may therefore
+give its own pinctrl node the label `pwm0_0_default_custom`.
 
 The ratios assume `clk_peri` = 100 MHz, as on `cy8ckit_062s2_ai`. The driver
 itself reads the real divider frequency. The counts follow the driver: PDL's

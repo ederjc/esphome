@@ -134,6 +134,23 @@ def test_counters_share_the_one_divider_a_macro_leaves(tmp_path: Path) -> None:
     )
 
 
+def test_a_reserved_counter_may_keep_the_pinctrl_label_pwm_would_use(
+    tmp_path: Path,
+) -> None:
+    """The overlay keeps pwm0_0 with its own pwm0_0_default_custom; P9.6 gets
+    pwm1_1, so code generation must not add that label again."""
+    app = (
+        (_APP_PWM0_0 % ("tcpwm0_0", "pwm0_0"))
+        .replace("app_pwm:", "pwm0_0_default_custom:")
+        .replace("&app_pwm", "&pwm0_0_default_custom")
+    )
+    code, output, overlay = _generate(
+        tmp_path, "app-pwm-label", app, _pwm(("P9.6", "1kHz"))
+    )
+    assert code == 0, output
+    assert "&pwm1_1 {" in overlay.split("&peri0_group0_16bit_15 {", 1)[1]
+
+
 def test_counters_are_chosen_for_the_one_divider_a_macro_leaves(
     tmp_path: Path,
 ) -> None:
