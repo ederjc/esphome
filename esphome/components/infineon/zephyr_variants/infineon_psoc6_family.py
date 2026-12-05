@@ -25,6 +25,11 @@ def wifi_check_board(board: str) -> None:
         raise cv.Invalid(f"Wi-Fi is only supported on the {AI_KIT_BOARD!r} board")
 
 
+def ble_check_board(board: str) -> None:
+    if board != AI_KIT_BOARD:
+        raise cv.Invalid(f"Bluetooth is only supported on the {AI_KIT_BOARD!r} board")
+
+
 def bootloader(advanced: ConfigType) -> str:
     return ""
 

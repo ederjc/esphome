@@ -18,6 +18,8 @@ Zephyr backend and mainline Zephyr (4.5.0 or later). The YAML platform is
 
 - See the [bounded stereo PDM implementation](zephyr-pdm-v1/README.md) for the
   separate Zephyr PDMv1 patch, credential-free fixture and remaining bench gate.
+- See [BLE scanning](BLE.md) for the Zephyr BLE tracker, CYW43439 Bluetooth
+  wiring, Wi-Fi coexistence fixture and hardware test procedure.
 
 ## Milestones
 

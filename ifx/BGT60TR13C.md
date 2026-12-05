@@ -5,7 +5,9 @@ fault test is pending.** Without a register list the component remains the
 diagnostic fixture below. With a user-supplied list it configures the chip,
 starts frames and reads the FIFO. Acquisition is bench-verified on the
 CY8CKIT-062S2-AI: 10 IRQ-signalled frames at 1 Hz in `triggered` mode with
-0 discards. It does not publish presence or distance.
+0 discards. Optional vendor-independent range-motion processing is implemented
+but has only synthetic test coverage; physical distance/presence behavior is
+not yet verified.
 
 ## Acquisition from a user-supplied register list
 
@@ -18,11 +20,18 @@ in this repository.** Users supply configurator output themselves:
 
 ```yaml
 infineon_bgt60tr13c:
+  id: radar
   # ... spi_id, cs_pin, reset_pin, irq_pin as for the diagnostic
   registers_file: radar_settings.h   # or `registers:` with a list of words
   num_samples_per_chirp: 128         # from the configurator output
   num_chirps_per_frame: 16
   num_rx_antennas: 1
+  sample_rate_hz: 2352941.0         # actual ADC rate from this profile
+  chirp_slope_hz_s: 8.0078125e12    # actual positive ramp slope
+  min_range_m: 1.0
+  max_range_m: 10.0
+  motion_threshold: 20.0            # range-bin complex delta, ADC LSB; tune per site
+  presence_timeout: 5s
   fifo_threshold: 2048               # samples; default = one frame
   acquisition_mode: triggered        # or continuous
   use_interrupt: true                # false: IRQ pin level + FSTAT polling
@@ -33,6 +42,12 @@ sensor:
     frame_rate: {name: Radar frame rate}
     signal_rms: {name: Radar signal RMS}
     motion_rms: {name: Radar motion RMS}
+    distance: {name: Radar target distance}
+    range_motion: {name: Radar range motion}
+binary_sensor:
+  - platform: infineon_bgt60tr13c
+    infineon_bgt60tr13c_id: radar
+    presence: {name: Radar motion presence}
 ```
 
 `registers_file` is read at codegen time. It accepts a C initializer (only the
@@ -44,10 +59,64 @@ reports a full FIFO as an error. Continuous frames must be smaller than half the
 (fewer than 8192 samples), so a backlog of one whole frame never fills it. Sensors
 require a register list; the diagnostic mode publishes nothing.
 
+## Vendor-independent range and motion outputs
+
+Optional range processing uses an in-place Hann-windowed radix-2 FFT on each
+chirp from the profile's sole active receiver, then compares each complex range
+bin between successive chirps. Only the separate vendor LFSR test requires RX1.
+The strongest bin whose RMS complex change exceeds `motion_threshold` publishes
+`distance`; `range_motion` publishes that change in ADC LSB. `presence` stays
+on and `distance` retains its last reading for `presence_timeout` after the last
+detected motion. At expiry `presence` turns off and `distance` is unavailable.
+`presence_timeout` defaults to 5 s and must be at most 24 h; longer values would
+approach the scheduler's 32-bit "never run" sentinel.
+Range is estimated as
+`c * bin * sample_rate_hz / (2 * chirp_slope_hz_s * samples_per_chirp)`.
+
+Enable these outputs only with profile-derived sample rate and positive chirp
+slope, a power-of-two sample count, at least two chirps and one active RX
+antenna. Every chirp in a frame must be the same sampled up-chirp: a second
+shape, channel set or sampled down-chirp changes a stationary return's phase
+between chirps (a 40-LSB return with a π shift reads as an 80-LSB change), so
+it would be reported as motion. Validation decodes the register list, applying
+writes in order from reset defaults (a MAIN `SW_RESET` write clears earlier
+ones), and rejects range processing unless, per datasheet V2.4.9 sections 3.1,
+3.2 and 4.11–4.17:
+
+- `MAIN.CW_MODE` (bit 16) is clear;
+- only shape 1 is enabled (`PLLx_7.SH_EN`, bit 4) and only channel set 1
+  (`CSCx.CS_EN`, bit 4);
+- `PLL1_3.APD` (bits 23:12) is 0, so the down-chirp is not sampled, and
+  `PLL1_3.APU` (bits 11:0) equals `num_samples_per_chirp`;
+- `PLL1_1.RSU` is non-zero with sign bit 23 clear (a rising ramp);
+- `min(CCR2.FRAME_LEN + 1, 2^CCR0.REPT) * 2^PLL1_7.REPS` equals
+  `num_chirps_per_frame`.
+
+Validation cannot check that `sample_rate_hz` and `chirp_slope_hz_s` match the
+ADC divider and ramp step, because those depend on the external reference
+clock, nor that the CSU1 receiver mask matches `num_rx_antennas`. `min_range_m` and `max_range_m` select FFT bin centers inclusively.
+The window must include a bin and must not extend past Nyquist; the DC and
+Nyquist bins are excluded. The threshold must be tuned against the actual
+installation. This is original signal processing and does not use Infineon's
+closed-source presence library.
+It detects inter-chirp motion, not stationary occupancy or micro-motion; it is
+not CFAR, multi-target tracking or calibrated metrology. The binary sensor is a
+motion-latched occupancy proxy and must not be interpreted as verified human
+presence. Synthetic tests cover FFT bin selection and static-clutter rejection;
+physical range, false-positive and timeout behavior remain hardware gates.
+
+On the reference kit with the public 1-RX test profile above, an 11-minute
+quiet-room run measured `range_motion` of 8.8–15.4 LSB (median 10.4, p95 12.2,
+665 frames). A threshold of 5.0 therefore latches presence continuously; 20.0
+produced no false detection. Start at 20 or more and tune using the
+`range_motion` sensor in the empty installed scene.
+
 Sequence, mirroring the Apache driver's `xensiv_bgt60trxx_config()`/
 `start_frame()`: hardware reset, CHIP_ID check, MAIN software reset, writes in
-list order (SFCTL FIFO limit `CREF = fifo_threshold/2 - 1` and MISO high-speed
-off are owned by the component), full readback (mismatches are warnings),
+list order (SFCTL FIFO limit `CREF = fifo_threshold/2 - 1`, MISO high-speed
+off and chirp-metadata `PREFIX_EN` off are owned by the component and are
+enforced with a verified write even if the list omits SFCTL), full readback
+(mismatches are warnings),
 FSM+FIFO reset, then `MAIN.FRAME_START`. Data-ready is the rising IRQ edge on
 the configured pin, with a 50 ms FSTAT watchdog. A frame is read only once FSTAT
 holds a whole frame, in ≤256-sample bursts with a 20 ms per-loop budget.
@@ -209,15 +278,17 @@ At 1 MHz, the theoretical ceiling is 125000 wire bytes/s; a capped burst takes
 3.104 ms on wire, excluding status reads, CS gaps and software overhead.
 Actual throughput must be measured. Choose frame cadence/burst scheduling only
 after measuring it, with a bounded per-loop budget and overflow headroom.
-This step found no FFT implementation in existing portable ESPHome components.
-FFT/clutter/motion processing is deferred with the profile, rather than creating
-a physically uncalibrated distance placeholder.
+The component now includes a small vendor-independent FFT motion estimator
+instead of deriving distance from an unverified profile or importing a
+proprietary presence library. It remains optional, profile-dependent and
+physically unverified; no range is published until a configured motion bin is
+detected.
 
 ## Validation and parent bench gates
 
 The standalone native tests are under `ifx/tests/bgt60tr13c`, outside the
 standard GoogleTest component discovery tree. Fork Linux CI builds and runs
-all three. `protocol_test.cpp` uses a mock transport, base-board identity bytes and the separately extracted
+all four. `protocol_test.cpp` uses a mock transport, base-board identity bytes and the separately extracted
 vendor LFSR/packet oracle, never room data or simulated hardware evidence.
 `spi_delegate_test.cpp` compiles the **actual** `spi_zephyr.cpp` and `spi.h`,
 with test-only core/Zephyr interface stubs and scripted controller return codes.
@@ -228,6 +299,10 @@ a register-model fake chip: triggered and back-to-back continuous frames, split
 read budgets, early IRQs, timeouts, mid-frame FIFO read errors, and runtime
 restart failures escalating after 5 attempts. These are host regressions, not
 real-controller or FIFO hardware evidence.
+`range_processing_test.cpp` uses synthetic two-tone frames to verify static
+clutter rejection, a moving target's range bin, chunk boundaries, invalid
+geometry and incomplete-frame rejection. It does not substitute for a physical
+target test.
 Build with a C++20 compiler using CMake/CTest:
 
 ```powershell
@@ -288,9 +363,10 @@ The parent/bench owner must reserve the kit according to
 5. Then disable LFSR, verify ADC sample/chirp/RX layout and measured throughput.
    Deliberately cause incomplete FIFO and overflow; require discard/reset and
    correctly aligned recovery. No huge raw-frame logging.
-6. Only after those gates, add separate open-source processing with synthetic
-   range/motion/clutter tests, and physical calibrated target/presence tests.
-   Neither physical presence nor distance is verified by this increment.
+6. With the optional range processor, validate calibrated targets at multiple
+   distances, moving and stationary scenes, false positives and presence
+   timeout. Neither physical presence nor distance is verified by this
+   increment.
 7. Restore/verify the known-good core with three fresh heartbeats without
    erasing settings; release the reservation. Production device is unchanged
    by the driver author.
@@ -310,3 +386,21 @@ Acquisition from a user-supplied profile then passed on the same kit:
 10 frames signalled by the IRQ edge at 1 Hz in `triggered` mode, with 0
 discards. LFSR comparison, fault injection, presence and distance are not
 verified.
+
+Linux HIL bench (octoprobe, A1 kit, Infineon public 1-RX settings kept private):
+
+- Quiet scene at `motion_threshold: 20.0`: 665 frames at 1.00 Hz over 662 s,
+  0 discards, 0 errors, noise statistics above, `presence` stayed off.
+  The run was cut short by the reset below.
+- **Open issue:** with radar acquisition active the PSoC resets. All three
+  30-minute runs with range processing reset, after 342, 455 and 642 s. The
+  same profile with range processing disabled also reset after 1506 s with
+  `RES_CAUSE=0`, so the FFT processing is not the trigger. `Reset reason` is
+  `None` and the raw `SRSS_RES_CAUSE`/`RES_CAUSE2` are both `0`, i.e. a
+  POR/BOD/XRES-class reset, not a watchdog or fault. KitProg3 did not re-enumerate. The same kit and
+  bench with the core image ran 30 minutes without a reset, so the cause is
+  tied to radar activity (suspected supply transient). Acquisition resumes
+  after the reset. Tracked in
+  [#38](https://github.com/ederjc/esphome/issues/38).
+- Physical target range and presence timeout remain unverified
+  ([#13](https://github.com/ederjc/esphome/issues/13)).

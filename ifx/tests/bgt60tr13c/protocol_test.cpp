@@ -254,9 +254,11 @@ static void test_acquisition_primitives() {
   assert(config_word_valid(0x0DA12FFFU));
   assert(!config_word_valid(0x0CA12FFFU));  // Missing write flag.
   assert(!config_word_valid(0xC1000000U));  // FIFO address is not configurable.
-  // SFCTL keeps unrelated bits, drops MISO_HS_READ and programs CREF = words - 1.
+  // SFCTL keeps unrelated bits, drops MISO_HS_READ and PREFIX_EN and programs CREF = words - 1.
   assert(sfctl_with_limit(0xA12FFFU, 1024) == 0xA023FFU);
   assert(sfctl_with_limit(0x010000U, 1) == 0U);
+  assert(sfctl_with_limit(0x040000U, 1) == 0U);
+  assert(sfctl_with_limit(0x062000U, 2) == 0x022001U);
 
   MockTransport reset;
   reset.steps = {{{0, 0, 0, 0}, {0x71, 0, 0, 1}},  // Latched GSR errors must not block a reset.

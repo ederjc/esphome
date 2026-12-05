@@ -38,6 +38,7 @@ inline constexpr uint32_t MAIN_RESET_FSM = 0x000004;
 inline constexpr uint32_t MAIN_RESET_FIFO = 0x000008;
 inline constexpr uint32_t SFCTL_FIFO_CREF = 0x001FFF;
 inline constexpr uint32_t SFCTL_MISO_HS_READ = 0x010000;
+inline constexpr uint32_t SFCTL_PREFIX_EN = 0x040000;
 // Datasheet CCR2: MAX_FRAME_CNT occupies bits 11:0; 0 means unbounded.
 inline constexpr uint32_t CCR2_MAX_FRAME_CNT = 0x000FFF;
 
@@ -50,9 +51,10 @@ constexpr bool config_word_valid(uint32_t word) {
 }
 
 // Vendor xensiv_bgt60trxx_config() semantics: the FIFO limit and MISO high-speed bit in
-// SFCTL are owned by the driver, not by the generated list.
+// SFCTL are owned by the driver, not by the generated list. PREFIX_EN is also cleared
+// because frame assembly expects only ADC samples in the FIFO, without chirp metadata.
 constexpr uint32_t sfctl_with_limit(uint32_t sfctl, uint32_t limit_words) {
-  return (sfctl & ~(SFCTL_FIFO_CREF | SFCTL_MISO_HS_READ)) | ((limit_words - 1) & SFCTL_FIFO_CREF);
+  return (sfctl & ~(SFCTL_FIFO_CREF | SFCTL_MISO_HS_READ | SFCTL_PREFIX_EN)) | ((limit_words - 1) & SFCTL_FIFO_CREF);
 }
 
 constexpr std::array<uint8_t, 4> register_packet(uint8_t address, uint32_t data = 0, bool write = false) {

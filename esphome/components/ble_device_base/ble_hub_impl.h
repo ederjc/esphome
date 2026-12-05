@@ -21,6 +21,9 @@
 #elif defined(USE_LN882H_BLE_TRACKER)
 #include "esphome/components/ln882h_ble_tracker/ln882h_ble_tracker.h"
 #define ESPHOME_BLE_HUB_TYPE ln882h_ble_tracker::LN882HBLETracker
+#elif defined(USE_ZEPHYR_BLE_TRACKER)
+#include "esphome/components/zephyr_ble_tracker/zephyr_ble_tracker.h"
+#define ESPHOME_BLE_HUB_TYPE zephyr_ble_tracker::ZephyrBLETracker
 #endif
 // No #else on purpose: builds without a tracker (host unit tests) get no BLEHub.
 
