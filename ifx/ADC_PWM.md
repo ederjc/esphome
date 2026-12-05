@@ -235,15 +235,17 @@ run time. ESPHome never changes the ratio of an existing consumer:
   7640 ns use `pwm1_1`, `pwm0_0` and `pwm1_8` at ratio 2. The final devicetree
   check above then confirms the result.
 
-That devicetree gets empty nodes labelled `esphome_pwm_pX_Y` for the pins and
-pinctrl nodes `pwmB_N_default_custom` for the counters the pins may get, so
-the app overlay may refer to them, for example from `aliases`
-(`test-pwm = &esphome_pwm_p9_6;`). A node is only added when the preprocessed
-devicetree doesn't define its label, so an app overlay that keeps `pwm0_0`
-may give its own pinctrl node the label `pwm0_0_default_custom`, also through
-a macro. The label search does not parse the devicetree: a string containing
-`pwm0_0_default_custom:` also suppresses the node, and a reference to it then
-fails with an undefined-label error.
+That devicetree gets disabled `infineon,tcpwm-pwm` nodes labelled
+`esphome_pwm_pX_Y` for the pins and pinctrl nodes `pwmB_N_default_custom` for
+the counters the pins may get, so the app overlay may refer to them, for
+example `test-pwm = &esphome_pwm_p9_6;` in `aliases` or
+`pwms = <&esphome_pwm_p9_6 0 1000000 0>;` in a `pwm-leds` node. A node is
+only added when the preprocessed devicetree doesn't define its label, so an
+app overlay that keeps `pwm0_0` may give its own pinctrl node the label
+`pwm0_0_default_custom`, also through a macro. The label search does not
+parse the devicetree: a string containing `pwm0_0_default_custom:` also
+suppresses the node, and a reference to it then fails with an undefined-label
+error.
 
 The ratios assume `clk_peri` = 100 MHz, as on `cy8ckit_062s2_ai`. The driver
 itself reads the real divider frequency. The counts follow the driver: PDL's

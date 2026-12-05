@@ -671,9 +671,10 @@ def _psoc6_pre_pwm_edt(zephyr_pwm_conf: list[ConfigType], reserved: set[int]) ->
     """The application devicetree without the PWM overlay: the board, the
     component fragments, `framework: overlays: app:` and the output of the
     other overlay builders, which have run. Stubs define the labels that the PWM
-    overlay adds: the pins' _psoc6_output_label()s, as empty nodes, and the
-    pinctrl node labels of the counters that the pins may get (those that reach
-    them, but not reserved). References from that overlay to them then resolve,
+    overlay adds: the pins' _psoc6_output_label()s, as disabled TCPWM PWM nodes
+    that typed references (`pwms = <&label ...>`) accept, and the pinctrl node
+    labels of the counters that the pins may get (those that reach them, but
+    not reserved). References from that overlay to them then resolve,
     unless the preprocessed devicetree defines those labels itself."""
     labels = _pwm_node_labels()
     pin_routes = zephyr_variant().pwm_pin_routes
@@ -685,7 +686,10 @@ def _psoc6_pre_pwm_edt(zephyr_pwm_conf: list[ConfigType], reserved: set[int]) ->
         if route.block not in reserved
     }
     stubs = {
-        name: f"/ {{ {name}: {name} {{ }}; }};"
+        name: (
+            f'/ {{ {name}: {name} {{ compatible = "infineon,tcpwm-pwm"; '
+            'status = "disabled"; #pwm-cells = <3>; }; };'
+        )
         for name in map(_psoc6_output_label, pins)
     }
     for name in (f"{labels[block]}_default_custom" for block in sorted(blocks)):

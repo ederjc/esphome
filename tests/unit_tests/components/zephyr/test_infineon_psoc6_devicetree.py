@@ -220,8 +220,18 @@ def test_the_app_overlay_may_reference_the_generated_pinctrl(tmp_path: Path) -> 
     assert code == 0, output
 
 
-def test_the_app_overlay_may_reference_the_pwm_output_label(tmp_path: Path) -> None:
-    app = "/ { aliases { test-pwm = &esphome_pwm_p9_6; }; };\n"
+@pytest.mark.parametrize(
+    "app",
+    [
+        "/ { aliases { test-pwm = &esphome_pwm_p9_6; }; };\n",
+        """/ { pwmleds { compatible = "pwm-leds"; status = "disabled";
+  led { pwms = <&esphome_pwm_p9_6 0 1000000 0>; }; }; };\n""",
+    ],
+    ids=["alias", "pwms"],
+)
+def test_the_app_overlay_may_reference_the_pwm_output_label(
+    tmp_path: Path, app: str
+) -> None:
     code, output, overlay = _generate(
         tmp_path, "output-label-ref", app, _pwm(("P9.6", "1kHz"))
     )
