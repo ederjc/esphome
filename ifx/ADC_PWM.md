@@ -60,13 +60,25 @@ controller that `i2c:` or a hardware `spi:` resolves to (its
 board pinctrl pins stay with it. The lookup is generic: every other enabled
 devicetree node whose pinctrl claims the pad is disabled.
 
-Code generation reads the pinctrl from the board devicetree merged with the
-`framework: overlays: app:` overlay, after the C preprocessor, as Zephyr does.
-So a controller that the overlay gives its pins (for example SCB6 for the
-radar SPI bus on P12.0 to P12.2) keeps them, even when `spi:` does not list
-the pins. A pad that a node added or changed by that overlay claims is an
-error too: the overlay is applied after the generated one, so ESPHome cannot
-disable that node.
+After all overlays are generated, ESPHome checks the final devicetree: it
+runs the C preprocessor and parses the board devicetree with the complete
+`app.overlay` as Zephyr applies it, after the board, revision and shield
+overlays and before snippet overlays, with the `app.overlay` directory as
+the first include root. `app.overlay` holds, in this order, the fragments
+that components generate (bus enables, ADC channels, the disables above),
+`framework: overlays: app:`, and the overlay builders' output (the PWM nodes
+and `zephyr,user`). If an enabled node other than the pin's own still claims
+the pad there, compilation fails. This catches:
+
+- a controller that ESPHome enables with pins from the app overlay, for
+  example SCB6 for the radar SPI bus with its clock on P12.2, even when the
+  overlay omits `status` and `spi:` omits `clk_pin:`;
+- an app overlay that re-enables a disabled node, such as
+  `&scb1 { status = "okay"; };`, which matches the board but is applied after
+  the generated disable.
+
+The app overlay may change generated nodes, for example the acquisition time
+of the ADC's `channel@2`.
 
 P10.4 and P10.5 fail compilation while a `microphone: platform: zephyr_dmic`
 is configured: that driver uses `pdm0` whether or not the board enables it.
@@ -171,9 +183,12 @@ pinctrl claims the pin (for example SCB1 on P10.0/P10.1) are disabled, and a
 UART, I2C or SPI controller that ESPHome uses is an error. So are the Wi-Fi pins (SDIO on P2.0
 to P2.5, `WL_REG_ON` on P2.6 and host wake on P4.1) when `wifi:` is
 configured, and P10.4/P10.5 with a `zephyr_dmic` microphone. A counter that the
-board devicetree enables as a legacy `infineon,counter` (`counterB_N`), or
-whose `tcpwmB_N` or `pwmB_N` node the `framework: overlays: app:` overlay
-configures, is also an error.
+board devicetree enables as a legacy `infineon,counter` (`counterB_N`) is also
+an error. In the final devicetree, `pwmB_N` and `tcpwmB_N` must be enabled,
+`pwmB_N` must keep the generated pinctrl (the pin only) and divider,
+`counterB_N` must be disabled, and the divider must be enabled with the
+chosen `clock-div` and no other enabled consumer. Otherwise compilation fails
+and names the node that the app overlay or a component changed.
 
 ### Overlay
 
@@ -196,10 +211,15 @@ run time. ESPHome never changes the ratio of an existing consumer:
 - Configuration validation runs before the Zephyr workspace is installed, so
   it only skips the dividers whose labels the `framework: overlays: app:` text
   mentions, and fails when the ratio ranges cannot be covered.
-- Code generation then repeats the assignment without every divider that the
-  board devicetree merged with the preprocessed app overlay enables, assigns
-  to an enabled node or changes (so `#define`s and macros cannot hide one),
-  and fails when too few remain.
+- Code generation repeats the assignment without the dividers that the board
+  devicetree enables or assigns to an enabled node. This fixes the counters,
+  which the C++ code references.
+- The PWM overlay builder then picks the dividers from the application
+  devicetree generated so far (board, component fragments and the
+  preprocessed app overlay). It skips every divider that is enabled, assigned
+  to any node, or changed from the board, so `#define`s and macros cannot
+  hide one, and fails when too few remain. The final devicetree check above
+  then confirms the result.
 
 The ratios assume `clk_peri` = 100 MHz, as on `cy8ckit_062s2_ai`. The driver
 itself reads the real divider frequency. The counts follow the driver: PDL's
