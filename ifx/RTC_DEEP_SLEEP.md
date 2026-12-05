@@ -2,9 +2,10 @@
 
 This page covers milestone M3b on the CY8CKIT-062S2-AI. It adds a
 `zephyr_rtc` time platform and lets `deep_sleep` use Hibernate. It also
-describes why USB CDC-ACM is not available yet. The items are compiled, not
-tested on hardware. Follow [Hardware test procedure](#hardware-test-procedure)
-before relying on them.
+describes why USB CDC-ACM is not available yet. RTC alarm wakeup and
+wakeup on P0.4 have passed on hardware; the other items are only compiled. See
+[Verification status](#verification-status), and follow
+[Hardware test procedure](#hardware-test-procedure) before relying on them.
 
 ## Zephyr dependency
 
@@ -63,14 +64,16 @@ provides:
 The fixtures follow the branch, not a tag. After review:
 
 1. Tag the reviewed commit, for example `ifx-psoc6-v4.5.0-rtc.1`.
-2. Change `ref:` in `tests/components/infineon/test-rtc-deep-sleep.zephyr.yaml`
-   and `test-deep-sleep-pin.zephyr.yaml` to that tag.
+2. Change `ref:` in `tests/components/infineon/test-rtc-deep-sleep.zephyr.yaml`,
+   `test-deep-sleep-pin.zephyr.yaml` and `test-deep-sleep-pin-timer.zephyr.yaml`
+   to that tag.
 3. Pin the tag in [CI](../.github/workflows/ifx-ci.yml), as for PDM.
 
 The default framework reference `ifx-psoc6-v4.5.0-core.1` has no PSOC 6 RTC
-node. With that reference, `zephyr_rtc` and `deep_sleep` stop at code
-generation and report a missing real-time clock. Move the default to a tag that
-contains these commits before users depend on it.
+node. With that reference, `zephyr_rtc` and a timed `deep_sleep` stop at code
+generation and report a missing real-time clock. Every `deep_sleep` also needs
+the Hibernate power-off from these commits. Move the default to a tag that
+contains them before users depend on it.
 
 ## RTC time: `zephyr_rtc`
 
@@ -157,6 +160,12 @@ The `infineon` platform now sets `HAS_POWEROFF`,
   2000-01-01 00:00:00 UTC. This sets `CONFIG_RTC_ALARM` and the
   `USE_DEEP_SLEEP_ZEPHYR_RTC_WAKE` define. On other Zephyr platforms a timed
   sleep still waits in RAM.
+- **When the RTC is required.** Only a timed sleep uses the RTC: a
+  `sleep_duration` on `deep_sleep`, or a `deep_sleep.enter` action with
+  `sleep_duration`. Only then does code generation check the RTC and set up
+  the alarm. A `wakeup_pin` alone never uses the RTC, so an app overlay may
+  point the `rtc` alias at another RTC, such as an external one. A duration
+  set only from a lambda falls back to waiting in RAM, without powering off.
 - **Granularity.** The alarm compares whole seconds and the current second has
   partly elapsed. A whole-second `sleep_duration` therefore lasts more than
   `sleep_duration` and at most 1 s longer, plus boot time.
@@ -170,11 +179,12 @@ The `infineon` platform now sets `HAS_POWEROFF`,
   - If the wake time has been reached, the sleep has already lasted long
     enough. `deep_sleep` logs `Wakeup time passed before power-off, restarting`
     and restarts.
-  - If the read fails, it logs the error, waits in RAM and restarts.
+  - If the read fails, it logs the error and falls back as below.
 - **If the alarm cannot be set,** the error is logged. Causes include no WCO
   (`-ENOTSUP`) or an alarm that did not synchronize (`-EIO`). The device waits
   in RAM for the duration and then restarts. Components are already shut down
-  at that point.
+  at that point. A `wakeup_pin` ends this wait early, as it does on platforms
+  without RTC wakeup, and the device then restarts as well.
 - **Teardown.** Components shut down before a timed sleep as well, because a
   timed sleep now ends in a reset.
 - **`wakeup_pin`.** Validation accepts only P0.4 (Hibernate wakeup pin 1) and
@@ -230,16 +240,30 @@ That is a Zephyr driver project, not part of M3b. `USB_UART_TYPE` stays `None`.
 | RTC keeps time through Hibernate and reset | n/a | needs test |
 | WCO startup on the kit | yes | needs test |
 | Boot without a running WCO (ILO fallback) | yes | not testable on a working kit |
-| Timed Hibernate with RTC alarm wakeup | yes | needs test |
-| Wakeup on P0.4 or P1.4 | yes | needs test |
+| Timed Hibernate with RTC alarm wakeup | yes | passed, 7 cycles |
+| Wakeup on P0.4 | yes | passed, 2 cycles, 0.25–0.43 s latency |
+| Wakeup on P1.4 | yes | needs test |
+| Wakeup pin ends the RAM wait after an alarm failure | yes | needs a fault to test |
 | I/O unfreeze after wakeup | yes | needs test |
 | Alarm latched during the deadline check wakes at once | yes | needs test |
 | Hibernate entry retry and reset | yes | needs a fault to test |
 | MCWDT reset if the CPU stays in WFI | yes | needs a fault to test |
-| WDT stopped: sleeps longer than 6 s | yes | needs test |
+| WDT stopped: sleeps longer than 6 s | yes | passed: 60 s silent Hibernate |
 | Rejected GPIO request keeps the wakeup (on-target ztest) | yes | needs a run |
 | Hibernate current | n/a | needs a measurement |
 | USB CDC-ACM | no (driver missing) | n/a |
+
+The hardware results are from ESPHome `e692b9fe1` with Zephyr `c7db6bab56c`:
+
+- The `psoc6-rtc-deep-sleep` image completed 7 cycles of Hibernate and RTC
+  alarm wakeup.
+- The `psoc6-deep-sleep-pin` image (SHA-256 `1a67a048…`) completed 2 cycles.
+  Each cycle stayed silent in Hibernate for 60 s and woke when P0.4 was driven
+  low by the BMI270 INT2 output, configured over I2C. It logged
+  `Reset reason: Waking up from low power mode` 0.25–0.43 s after the edge.
+
+Later commits restructured the sleep path in `deep_sleep_zephyr.cpp`; repeat
+these runs with the current images.
 
 Python unit tests are in `tests/unit_tests/components/zephyr/test_rtc.py`,
 `test_deep_sleep.py` and `test_dts_lookup.py`. They cover:
@@ -248,6 +272,8 @@ Python unit tests are in `tests/unit_tests/components/zephyr/test_rtc.py`,
 - the check for a compatible RTC with `wakeup-source`, and its deferral to the
   `BUILD_ASSERT` with a user app overlay;
 - `deep_sleep` on sdk-nrf, which has no variant;
+- requiring the RTC only for a timed sleep, including a `deep_sleep.enter`
+  action with `sleep_duration`, and not for a wakeup pin alone;
 - validating the wakeup pin;
 - the Kconfig options and defines for RTC wakeup.
 
@@ -256,12 +282,17 @@ host:
 
 - `tests/components/deep_sleep/test_rtc_wake.cpp` uses a fake RTC to cover the
   wake time, arming (including a never-set RTC and failures), and the deadline
-  check, including a deadline that passes while arming.
+  check, including a deadline that passes while arming. A fake chip covers the
+  sleep sequence: power-off with the wakeup pin armed, a restart once the
+  deadline passed, and the wait that a wakeup pin can end after an alarm or
+  check failure.
 - `tests/components/zephyr_rtc/test_epoch.cpp` covers the 32-bit timestamp
   range, including `UINT32_MAX + 1` and 2107-01-01.
 
-CI runs both and compiles `test-rtc-deep-sleep.zephyr.yaml` and
-`test-deep-sleep-pin.zephyr.yaml`.
+CI runs both and compiles `test-rtc-deep-sleep.zephyr.yaml`,
+`test-deep-sleep-pin.zephyr.yaml` and `test-deep-sleep-pin-timer.zephyr.yaml`.
+The last combines `sleep_duration`, `wakeup_pin` and a `deep_sleep.enter`
+action with its own `sleep_duration`.
 
 ## Hardware test procedure
 
