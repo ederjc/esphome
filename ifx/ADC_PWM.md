@@ -1,7 +1,7 @@
 # PSOC 6 ADC and PWM
 
 Status: the SAR ADC and TCPWM PWM compile for `cy8ckit_062s2_ai`; **hardware
-validation pending**. PWM needs the Zephyr fork branch `feat/psoc6-tcpwm-pwm`
+validation pending**. PWM needs the Zephyr fork tag `ifx-psoc6-v4.5.0-pwm.1`
 (see [PWM](#pwm)).
 
 ## SAR ADC
@@ -134,8 +134,9 @@ sources (for example, a large RC filter) or add capacitance at the pad.
 
 `output: {platform: zephyr_pwm}` drives a pin from one PSOC 6 TCPWM counter in
 PWM mode, through Zephyr's `infineon,tcpwm-pwm` driver. TCPWM v1 support and
-the PSOC 6 TCPWM nodes are in the Zephyr fork branch
-[`feat/psoc6-tcpwm-pwm`](https://github.com/ederjc/zephyr/tree/feat/psoc6-tcpwm-pwm):
+the PSOC 6 TCPWM nodes are in the Zephyr fork tag
+[`ifx-psoc6-v4.5.0-pwm.1`](https://github.com/ederjc/zephyr/tree/ifx-psoc6-v4.5.0-pwm.1)
+([ederjc/zephyr#4](https://github.com/ederjc/zephyr/pull/4)):
 
 - `drivers: pwm: infineon: tcpwm`: addresses v1 counters by block and number,
   and fails the build when a legacy `infineon,counter` uses the same counter;
@@ -147,9 +148,10 @@ the PSOC 6 TCPWM nodes are in the Zephyr fork branch
   checks `clock-div` (the ratio, 1 to 65536 for a 16-bit divider) at build
   time.
 
-Configurations must use a Zephyr `framework: source:` with those commits (the
-[fixture](../tests/components/infineon/test-pwm.zephyr.yaml) uses the branch
-until it is tagged).
+Configurations must use a Zephyr `framework: source:` that contains those
+commits, such as that tag. The
+[fixture](../tests/components/infineon/test-pwm.zephyr.yaml) uses it, and the
+fork CI checks that the tag still points to the reviewed commit `83220068a97`.
 
 ```yaml
 output:

@@ -21,8 +21,8 @@ infineon:
     source:
       type: git
       url: https://github.com/ederjc/zephyr.git
-      # TCPWM v1 PWM driver and PSoC 6 TCPWM nodes; replace with a tag once tagged.
-      ref: feat/psoc6-tcpwm-pwm
+      # TCPWM v1 PWM driver and PSoC 6 TCPWM nodes (ederjc/zephyr#4)
+      ref: ifx-psoc6-v4.5.0-pwm.1
 
 logger:
   hardware_uart: UART0  # SCB5 through KitProg3; the ADC disables SCB1 on P10.0/P10.1.

@@ -128,7 +128,14 @@ jobs:
           python -m esphome compile tests/components/infineon/test-adc.zephyr.yaml
       - name: Compile the PSoC 6 TCPWM PWM fixture
         if: steps.smoke.outputs.enabled == 'true'
+        shell: bash
         run: |
+          ref='refs/tags/ifx-psoc6-v4.5.0-pwm.1^{}'
+          resolved=$(git ls-remote --exit-code https://github.com/ederjc/zephyr.git "$ref")
+          if [[ "$resolved" != "83220068a973b62dbafea24a186324fc75a42b75"$'\t'"$ref" ]]; then
+            echo "::error::The PWM Zephyr tag no longer points to the reviewed commit."
+            exit 1
+          fi
           yamllint tests/components/infineon/test-pwm.zephyr.yaml
           python -m esphome compile tests/components/infineon/test-pwm.zephyr.yaml
       - name: Check PSoC 6 ADC and PWM pin ownership on the real devicetree
