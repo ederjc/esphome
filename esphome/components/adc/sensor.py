@@ -736,11 +736,10 @@ def _psoc6_adc_devicetree(pin_num: int) -> int:
         )
     channel_reg = channel_map[pin_num]
     from esphome.components.infineon.zephyr_variants.infineon_psoc6_family import (  # noqa: PLC0415
-        release_board_pin,
+        claim_board_pin,
     )
 
-    for label in release_board_pin(pin_num, "ADC"):
-        zephyr_add_overlay(f'&{label} {{ status = "disabled"; }};')
+    claim_board_pin(pin_num, "ADC")
     zephyr_add_overlay(
         f"""
             #include <zephyr/dt-bindings/adc/adc.h>

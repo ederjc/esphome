@@ -31,12 +31,14 @@ from esphome.components.zephyr.dts_lookup import (
     _shield_overlay_files,
     _snippet_overlay_files,
     dts_node_enabled,
+    edt_clock_sources,
+    get_app_edt,
     get_board_partitions,
     get_board_yaml_supported,
     get_can_controller_labels,
     get_console_uart_label,
     get_i2c_controller_labels,
-    get_labels_changed_by_overlay,
+    get_labels_changed_from_board,
     get_pinctrl_group_property,
     get_pinctrl_states,
     get_rng_node_label,
@@ -1463,27 +1465,60 @@ def test_get_edt_fails_on_an_unknown_revision(
     assert edt_texts == []
 
 
-def test_get_edt_appends_the_app_overlay_after_the_board(
-    edt_texts: list[str],
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+def test_app_edt_merges_the_overlay_as_zephyr_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (tmp_path / "boards" / "espressif" / "my_board").mkdir(parents=True)
-    (tmp_path / "boards" / "espressif" / "my_board" / "my_board.dts").write_text(
-        "/* base */"
+    """The application overlay so far comes after the shield overlays and before
+    the snippets' (EXTRA_DTC_OVERLAY_FILE), and its own directory is an include
+    root, so that a relative #include resolves as in the build."""
+    board_dir = tmp_path / "boards" / "espressif" / "my_board"
+    board_dir.mkdir(parents=True)
+    (board_dir / "my_board.dts").write_text("/* base */")
+    shield_dir = tmp_path / "boards" / "shields" / "sh"
+    shield_dir.mkdir(parents=True)
+    (shield_dir / "sh.overlay").write_text("/* shield */")
+    snippet_dir = tmp_path / "snippets" / "sn"
+    snippet_dir.mkdir(parents=True)
+    (snippet_dir / "sn.overlay").write_text("/* snippet */")
+    (snippet_dir / "snippet.yml").write_text(
+        "name: sn\nappend:\n  EXTRA_DTC_OVERLAY_FILE: sn.overlay\n"
+    )
+    seen: list[tuple[str, list[str]]] = []
+
+    def preprocess(src_file: Path, zephyr_base: Path, include_dirs: list) -> str:
+        text = _fake_preprocess_dts_file(src_file, zephyr_base, include_dirs)
+        seen.append((text, include_dirs))
+        return text
+
+    monkeypatch.setattr(dts_lookup, "_preprocess_dts_file", preprocess)
+    monkeypatch.setattr(
+        dts_lookup, "_load_edtlib", _fake_edtlib(lambda *_a, **_k: object())
     )
     monkeypatch.setattr(dts_lookup, "get_zephyr_base", lambda: tmp_path)
-    CORE.data[KEY_ZEPHYR] = empty_zephyr_data()
+    monkeypatch.setattr(CORE, "build_path", tmp_path / "build")
+    CORE.data[KEY_ZEPHYR] = empty_zephyr_data(
+        board="my_board",
+        shields=["sh"],
+        snippets=["sn"],
+        snippet_root=tmp_path,
+        overlay={"": "/* app */"},
+    )
 
-    board_edt = _get_edt("my_board")
-    merged_edt = _get_edt("my_board", "&n { };")
+    edt = get_app_edt()
 
-    assert merged_edt is not board_edt
-    assert _get_edt("my_board", "&n { };") is merged_edt
-    assert edt_texts == ["/* base */", "/* base */\n&n { };"]
+    assert get_app_edt() is edt
+    assert _get_edt("my_board") is not edt
+    text, include_dirs = seen[0]
+    assert [line for line in text.split("\n") if line] == [
+        "/* base */",
+        "/* shield */",
+        "/* app */",
+        "/* snippet */",
+    ]
+    assert include_dirs[0] == str(tmp_path / "build" / "zephyr")
 
 
-def test_labels_changed_by_overlay_compare_values_across_trees(
+def test_labels_changed_from_board_compare_values_across_trees(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Nodes compare by path, so the same reference parsed twice is unchanged."""
@@ -1503,12 +1538,32 @@ def test_labels_changed_by_overlay_compare_values_across_trees(
             scc_order=[divider, node("/scb3", clocks=clocks), node("/gpio"), *extra]
         )
 
-    base, merged = tree(1), tree(8, node("/extra"))
-    monkeypatch.setattr(
-        dts_lookup, "_get_edt", lambda board, app="": merged if app else base
+    monkeypatch.setattr(dts_lookup, "_get_edt", lambda board: tree(1))
+    assert get_labels_changed_from_board("b", tree(8, node("/extra"))) == {
+        "div",
+        "extra",
+    }
+    assert get_labels_changed_from_board("b", tree(1)) == set()
+
+
+def test_edt_clock_sources_maps_each_source_to_its_consumers() -> None:
+    divider = SimpleNamespace(path="/div", labels=["div"])
+    edt = SimpleNamespace(
+        scc_order=[
+            SimpleNamespace(
+                path=f"/{label}",
+                labels=[label],
+                status=status,
+                props={"clocks": SimpleNamespace(val=val)},
+            )
+            for label, status, val in (
+                ("uart", "okay", [SimpleNamespace(controller=divider, data={})]),
+                ("pwm", "disabled", divider),
+            )
+        ]
     )
-    assert get_labels_changed_by_overlay("b", "/* app */") == {"div", "extra"}
-    assert get_labels_changed_by_overlay("b", "") == set()
+    assert edt_clock_sources(edt) == {"div": {"uart"}}
+    assert edt_clock_sources(edt, enabled_only=False) == {"div": {"uart", "pwm"}}
 
 
 def test_get_edt_ignores_revision_when_board_has_none(

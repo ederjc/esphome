@@ -1,18 +1,21 @@
 """Code shared by Infineon PSoC 6 variants."""
 
+from typing import Any
+
 import esphome.codegen as cg
 from esphome.components.zephyr import (
     get_enabled_pinmux_users,
+    zephyr_add_devicetree_check,
+    zephyr_add_overlay,
     zephyr_add_prj_conf,
     zephyr_data,
     zephyr_variant,
 )
 from esphome.components.zephyr.const import KEY_BOARD
 from esphome.components.zephyr.dts_lookup import (
+    edt_pinmux_users,
     get_i2c_controller_labels,
-    get_labels_changed_by_overlay,
     get_spi_controller_labels,
-    get_user_app_overlay,
 )
 import esphome.config_validation as cv
 from esphome.core import CORE, EsphomeError
@@ -102,41 +105,69 @@ def _component_configured(key: str) -> bool:
     )
 
 
-def release_board_pin(pin_num: int, user: str) -> list[str]:
-    """Return the enabled board nodes whose pinctrl claims pin_num, so that user
-    (e.g. "ADC") can disable them and take the pin. On cy8ckit_062s2_ai, SCB1's
-    UART owns P10.0 and P10.1. A UART, I2C or SPI controller that ESPHome uses
-    (logger, uart, i2c, spi), or a configured component that owns the pin
-    (component_pins, e.g. Wi-Fi or the PDM microphone), is an error instead: it
-    would drive the pin, and so is a node that the `framework: overlays: app:`
-    overlay adds or changes, since it is applied after the generated overlay.
-    The pinctrl comes from the board devicetree merged with that overlay."""
+def _pin_name(pin_num: int) -> str:
     port, pin = divmod(pin_num, zephyr_variant().gpio_port_width)
+    return f"P{port}.{pin}"
+
+
+def _pinmux_pin(pinmux: int) -> int:
+    """The pin number of a DT_CAT1_PINMUX(port, pin, hsiom) cell: port in bits
+    7:0, pin in bits 15:8."""
+    return (pinmux & 0xFF) * zephyr_variant().gpio_port_width + ((pinmux >> 8) & 0xFF)
+
+
+def _claimed_pins() -> dict[int, tuple[str, str | None]]:
+    """Pin number -> (user, the label of the node that may claim it, or None)."""
+    return CORE.data.setdefault(FAMILY, {}).setdefault("claimed_pins", {})
+
+
+def claim_board_pin(pin_num: int, user: str, owner: str | None = None) -> None:
+    """Take pin_num for user (e.g. "ADC"): disable the enabled board nodes whose
+    pinctrl claims it, e.g. SCB1's UART on P10.0 and P10.1 of cy8ckit_062s2_ai,
+    and check the final devicetree once the overlays are complete: there, only
+    the node labeled owner (None: no node) may claim the pin through its
+    pinctrl. A UART, I2C or SPI controller that ESPHome uses (logger, uart, i2c,
+    spi), or a configured component that owns the pin (component_pins, e.g.
+    Wi-Fi or the PDM microphone), is an error instead: it would drive the pin."""
+    pin_name = _pin_name(pin_num)
     for key, owned in zephyr_variant().component_pins.items():
         if pin_num in owned and _component_configured(key):
             raise EsphomeError(
-                f"{user} pin P{port}.{pin} is used by '{key}'; "
-                f"choose another {user} pin"
+                f"{user} pin {pin_name} is used by '{key}'; choose another {user} pin"
             )
+    _claimed_pins()[pin_num] = (user, owner)
+    zephyr_add_devicetree_check(_check_claimed_pins)
     labels: list[str] = []
     in_use = _controller_labels_in_use()
-    board = zephyr_data()[KEY_BOARD]
-    app_overlay = get_user_app_overlay()
-    from_app_overlay = get_labels_changed_by_overlay(board, app_overlay)
-    for node_labels, pinmux in get_enabled_pinmux_users(board, app_overlay):
-        # DT_CAT1_PINMUX(port, pin, hsiom): port in bits 7:0, pin in bits 15:8.
-        if (pinmux & 0xFF, (pinmux >> 8) & 0xFF) != (port, pin):
+    for node_labels, pinmux in get_enabled_pinmux_users(zephyr_data()[KEY_BOARD]):
+        if _pinmux_pin(pinmux) != pin_num:
             continue
         if conflict := in_use.intersection(node_labels):
             raise EsphomeError(
-                f"{user} pin P{port}.{pin} is also used by '{min(conflict)}'; "
+                f"{user} pin {pin_name} is also used by '{min(conflict)}'; "
                 f"choose another {user} pin"
-            )
-        if conflict := from_app_overlay.intersection(node_labels):
-            raise EsphomeError(
-                f"{user} pin P{port}.{pin} is also used by '{min(conflict)}' in "
-                f"`framework: overlays: app:`; choose another {user} pin"
             )
         if node_labels[0] not in labels:
             labels.append(node_labels[0])
-    return labels
+    for label in labels:
+        zephyr_add_overlay(f'&{label} {{ status = "disabled"; }};')
+
+
+def _check_claimed_pins(edt: Any) -> None:
+    """Reject a final devicetree in which a node other than its owner claims a
+    pin that claim_board_pin() took: a generated fragment (e.g. an SPI bus
+    enable) or `framework: overlays: app:`, applied after the generated
+    disables, enabled it."""
+    claimed = _claimed_pins()
+    for node_labels, pinmux in edt_pinmux_users(edt):
+        pin_num = _pinmux_pin(pinmux)
+        if pin_num not in claimed:
+            continue
+        user, owner = claimed[pin_num]
+        if owner not in node_labels:
+            raise EsphomeError(
+                f"{user} pin {_pin_name(pin_num)} is also used by "
+                f"'{node_labels[0]}', which the final devicetree enables (an "
+                "ESPHome component or `framework: overlays: app:` configures "
+                f"it); choose another {user} pin"
+            )

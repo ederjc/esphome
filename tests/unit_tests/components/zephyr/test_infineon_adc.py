@@ -8,7 +8,11 @@ import pytest
 
 from esphome.components.adc.sensor import _psoc6_adc_devicetree
 from esphome.components.zephyr import dts_lookup, zephyr_data
-from esphome.components.zephyr.const import KEY_OVERLAY, KEY_ZEPHYR
+from esphome.components.zephyr.const import (
+    KEY_DEVICETREE_CHECKS,
+    KEY_OVERLAY,
+    KEY_ZEPHYR,
+)
 from esphome.core import CORE, EsphomeError
 from tests.unit_tests.components.zephyr.zephyr_state import VARIANTS, empty_zephyr_data
 
@@ -112,3 +116,16 @@ def test_microphone_pad_is_rejected_when_the_pdm_microphone_is_configured() -> N
     CORE.config["microphone"] = [{"platform": "zephyr_dmic", "device": "pdm0"}]
     with pytest.raises(EsphomeError, match="P10.4 is used by 'microphone.zephyr_dmic'"):
         _psoc6_adc_devicetree(10 * 8 + 4)
+
+
+@pytest.mark.usefixtures("kit")
+def test_an_app_overlay_that_reenables_the_released_uart_is_rejected() -> None:
+    """`&scb1 { status = "okay"; };` matches the board, but the final
+    devicetree applies it after the generated disable."""
+    assert _psoc6_adc_devicetree(10 * 8) == 0
+    assert '&scb1 { status = "disabled"; };' in zephyr_data()[KEY_OVERLAY][""]
+    (check,) = zephyr_data()[KEY_DEVICETREE_CHECKS]
+    scb1 = _node(["scb1", "uart1"], _conf(_pinmux(10, 0, 18)))
+    check(SimpleNamespace(scc_order=[]))
+    with pytest.raises(EsphomeError, match="ADC pin P10.0 is also used by 'scb1'"):
+        check(SimpleNamespace(scc_order=[scb1]))
