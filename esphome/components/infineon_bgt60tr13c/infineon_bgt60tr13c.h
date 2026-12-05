@@ -4,6 +4,10 @@
 #include "esphome/core/defines.h"
 #include "esphome/core/hal.h"
 #include "esphome/components/spi/spi.h"
+#include <cmath>
+#ifdef USE_BINARY_SENSOR
+#include "esphome/components/binary_sensor/binary_sensor.h"
+#endif
 #ifdef USE_SENSOR
 #include "esphome/components/sensor/sensor.h"
 #endif
@@ -43,10 +47,24 @@ class BGT60TR13C : public PollingComponent,
     this->acquisition_.config().next_frame_timeout_ms = timeout_ms;
   }
   void set_frame_log_interval(uint32_t interval) { this->frame_log_interval_ = interval; }
+  void set_range_parameters(RangeProcessor *processor, float bin_spacing_m, uint16_t min_bin, uint16_t max_bin,
+                            float motion_threshold, uint32_t presence_timeout_ms) {
+    this->acquisition_.set_range_processor(processor);
+    this->bin_spacing_m_ = bin_spacing_m;
+    this->min_bin_ = min_bin;
+    this->max_bin_ = max_bin;
+    this->motion_threshold_ = motion_threshold;
+    this->presence_timeout_ms_ = presence_timeout_ms;
+  }
+#ifdef USE_BINARY_SENSOR
+  void set_presence_sensor(binary_sensor::BinarySensor *sensor) { this->presence_sensor_ = sensor; }
+#endif
 #ifdef USE_SENSOR
   void set_frame_rate_sensor(sensor::Sensor *sensor) { this->frame_rate_sensor_ = sensor; }
   void set_signal_rms_sensor(sensor::Sensor *sensor) { this->signal_rms_sensor_ = sensor; }
   void set_motion_rms_sensor(sensor::Sensor *sensor) { this->motion_rms_sensor_ = sensor; }
+  void set_distance_sensor(sensor::Sensor *sensor) { this->distance_sensor_ = sensor; }
+  void set_range_motion_sensor(sensor::Sensor *sensor) { this->range_motion_sensor_ = sensor; }
 #endif
 
  protected:
@@ -61,6 +79,8 @@ class BGT60TR13C : public PollingComponent,
   void on_restart_failed(Result result, unsigned attempts) override;
   void on_failed(Result result) override { this->fail_(result); }
   void fail_(Result result);
+  void publish_range_state_();
+  void clear_range_state_();
   void diagnostic_update_();
   bool configure_();
   static void irq_handler_(BGT60TR13C *self);
@@ -74,16 +94,27 @@ class BGT60TR13C : public PollingComponent,
   uint32_t frames_since_update_{0};
   uint32_t last_update_ms_{0};
   uint32_t frame_log_interval_{1};
+  uint32_t presence_timeout_ms_{5000};
   uint16_t samples_per_chirp_{0};
   uint16_t chirps_per_frame_{0};
   uint16_t fifo_threshold_{0};
+  uint16_t min_bin_{0};
+  uint16_t max_bin_{0};
   uint8_t rx_antennas_{1};
+  float bin_spacing_m_{0.0f};
+  float motion_threshold_{0.0f};
   bool diagnostic_{true};
   bool readback_mismatch_{false};
+  bool range_motion_detected_{false};
+#ifdef USE_BINARY_SENSOR
+  binary_sensor::BinarySensor *presence_sensor_{nullptr};
+#endif
 #ifdef USE_SENSOR
   sensor::Sensor *frame_rate_sensor_{nullptr};
   sensor::Sensor *signal_rms_sensor_{nullptr};
   sensor::Sensor *motion_rms_sensor_{nullptr};
+  sensor::Sensor *distance_sensor_{nullptr};
+  sensor::Sensor *range_motion_sensor_{nullptr};
 #endif
 };
 

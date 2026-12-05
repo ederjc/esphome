@@ -1,0 +1,58 @@
+# Compile fixture: Wi-Fi and the BLE scanner in one CY8C624A image. Not for
+# flashing; ifx/BLE.md has the hardware procedure.
+packages:
+  wifi: !include test-wifi.zephyr.yaml
+
+esphome:
+  name: psoc6-ble-smoke
+
+zephyr_ble_tracker:
+  id: ble_tracker
+  scan_parameters:
+    interval: 100ms
+    window: 30ms
+    duration: 1min
+    active: true
+    continuous: true
+  on_ble_advertise:
+    - then:
+        - lambda: |-
+            char addr[MAC_ADDRESS_PRETTY_BUFFER_SIZE];
+            ESP_LOGD("ble_adv", "%s RSSI %d", x.address_str_to(addr), x.get_rssi());
+  on_ble_manufacturer_data_advertise:
+    - manufacturer_id: "004C"
+      then:
+        - logger.log: "Apple manufacturer data seen"
+  on_scan_end:
+    - logger.log: "BLE scan period ended"
+
+binary_sensor:
+  - platform: ble_presence
+    name: Beacon present
+    mac_address: "AA:BB:CC:DD:EE:FF"
+    timeout: 60s
+
+sensor:
+  - platform: ble_rssi
+    name: Beacon RSSI
+    mac_address: "AA:BB:CC:DD:EE:FF"
+  - platform: xiaomi_lywsd03mmc
+    mac_address: "A4:C1:38:00:00:01"
+    bindkey: "00112233445566778899aabbccddeeff"
+    temperature:
+      name: LYWSD03MMC temperature
+    humidity:
+      name: LYWSD03MMC humidity
+
+text_sensor:
+  - platform: ble_scanner
+    name: BLE devices
+
+button:
+  - platform: template
+    name: One passive BLE scan
+    on_press:
+      - zephyr_ble_tracker.stop_scan:
+      - lambda: id(ble_tracker).request_scan_mode(false);
+      - zephyr_ble_tracker.start_scan:
+          continuous: false

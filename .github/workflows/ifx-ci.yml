@@ -73,13 +73,19 @@ jobs:
           tests=(tests/unit_tests/components/zephyr
                  tests/unit_tests/test_platform_hooks.py
                  tests/unit_tests/test_stacktrace.py
-                 tests/unit_tests/components/test_bmm350.py)
+                 tests/unit_tests/components/test_bmm350.py
+                 tests/component_tests/ble_device_base/test_hub_binding.py)
           if [[ -d tests/unit_tests/components/infineon ]]; then
             tests+=(tests/unit_tests/components/infineon)
+          fi
+          if [[ -d tests/unit_tests/components/infineon_bgt60tr13c ]]; then
+            tests+=(tests/unit_tests/components/infineon_bgt60tr13c)
           fi
           python -m pytest -q --no-cov "${tests[@]}"
       - name: Run BMM350 C++ behavior tests
         run: python script/cpp_unit_test.py bmm350
+      - name: Run Zephyr BLE tracker scan-control C++ tests
+        run: python script/cpp_unit_test.py zephyr_ble_tracker
       - name: Run portable radar protocol, acquisition and SPI delegate tests
         run: |
           cmake -S ifx/tests/bgt60tr13c -B build/ifx-radar-tests -DCMAKE_BUILD_TYPE=Debug
@@ -114,6 +120,11 @@ jobs:
         run: |
           yamllint tests/components/infineon/test-bmi270.zephyr.yaml
           python -m esphome compile tests/components/infineon/test-bmi270.zephyr.yaml
+      - name: Compile the PSoC 6 Wi-Fi + BLE scanner fixture
+        if: steps.smoke.outputs.enabled == 'true'
+        run: |
+          yamllint tests/components/infineon/test-ble.zephyr.yaml
+          python -m esphome compile tests/components/infineon/test-ble.zephyr.yaml
       - name: Compile BMM350 firmware
         run: python -m esphome compile "$BMM350_SMOKE_CONFIG"
       - name: Compile onboard radar SPI identification

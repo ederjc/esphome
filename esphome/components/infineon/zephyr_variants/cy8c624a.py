@@ -4,6 +4,7 @@ from pathlib import Path
 import esphome.codegen as cg
 from esphome.components.zephyr import (
     HexValue,
+    zephyr_add_blobs,
     zephyr_add_overlay,
     zephyr_add_prj_conf,
     zephyr_add_prj_conf_min,
@@ -101,7 +102,7 @@ VARIANT = ZephyrVariant(
     gpio_node_prefix="gpio_prt",
     uart_node_labels={"UART0": "scb5", "UART1": "scb1"},
     watchdog_max_timeout_ms=6000,
-    transports=frozenset({"wifi"}),
+    transports=frozenset({"wifi", "ble"}),
     transport_drivers={"wifi": ("WIFI_AIROC", "airoc_wifi")},
     transport_blobs={
         "wifi": (
@@ -111,6 +112,12 @@ VARIANT = ZephyrVariant(
                 r"clm/COMPONENT_43439/COMPONENT_MURATA-1YN/43439A0\.clm_blob)$"
             ),
             ".blobs_cyw43439_murata_1yn_ready",
+        ),
+        # Controller patch (HCD) that hci_uart_infineon.c downloads at bt_enable().
+        "ble": (
+            "hal_infineon",
+            r"img/bluetooth/firmware/COMPONENT_43439/COMPONENT_MURATA-1YN/bt_firmware\.hcd$",
+            ".blobs_cyw43439_murata_1yn_bt_ready",
         ),
     },
 )
@@ -279,6 +286,50 @@ _WIFI_OVERLAY = """
 };
 """
 
+# CY8CKIT-062S2-AI BSP (Infineon TARGET_CY8CKIT-062S2-AI, commit 0222555d,
+# config/design.modus): the CYW43439 Bluetooth HCI UART is SCB2 on P3.0 (RX),
+# P3.1 (TX), P3.2 (RTS) and P3.3 (CTS) with flow control, BT_REG_ON on P3.4.
+# The BSP's connectivity_bt personality leaves device/host wake unconnected
+# (P3.5/P4.0 are routed but unused), and hci_uart_infineon.c has no low-power
+# wake handling, so they are not described here. Layout as on Zephyr's
+# same-SoC CY8CPROTO-062-4343W board.
+_BT_OVERLAY = """
+/ {
+  chosen {
+    zephyr,bt-hci = &bt_hci_uart;
+  };
+};
+
+&gpio_prt3 { status = "okay"; };
+
+&p3_0_scb2_uart_rx { input-enable; };
+&p3_1_scb2_uart_tx { drive-push-pull; };
+&p3_2_scb2_uart_rts { drive-push-pull; };
+&p3_3_scb2_uart_cts { input-enable; };
+
+&scb2 {
+  compatible = "infineon,uart";
+  status = "okay";
+  current-speed = <115200>;
+  hw-flow-control;
+  pinctrl-0 = <&p3_1_scb2_uart_tx &p3_0_scb2_uart_rx
+               &p3_2_scb2_uart_rts &p3_3_scb2_uart_cts>;
+  pinctrl-names = "default";
+
+  bt_hci_uart: bt_hci_uart {
+    compatible = "zephyr,bt-hci-uart";
+    status = "okay";
+
+    murata_1yn: murata-1yn {
+      compatible = "infineon,bt-hci-uart";
+      status = "okay";
+      bt-reg-on-gpios = <&gpio_prt3 4 GPIO_ACTIVE_HIGH>;
+      fw-download-speed = <3000000>;
+    };
+  };
+};
+"""
+
 
 def config_schema(config: ConfigType) -> ConfigType:
     config = dict(config)
@@ -416,12 +467,19 @@ def to_code(config: ConfigType) -> None:
         )
     elif config[CONF_BOARD] == _BOARD:
         zephyr_add_overlay(_APP_CHOSEN_OVERLAY + _CORE_FLASH_OVERLAY)
-    if config[CONF_BOARD] == _BOARD and CONF_WIFI in CORE.config:
-        zephyr_add_overlay(_WIFI_OVERLAY)
-        zephyr_add_prj_conf("CYW43439", True)
-        zephyr_add_prj_conf("CYW43439_MURATA_1YN", True)
-        # CYW43439 startup allocations exceed the 15 KB used by the 4343W board.
-        zephyr_add_prj_conf_min("HEAP_MEM_POOL_SIZE", 32 * 1024)
+    if config[CONF_BOARD] == _BOARD:
+        if CONF_WIFI in CORE.config:
+            zephyr_add_overlay(_WIFI_OVERLAY)
+            zephyr_add_prj_conf("CYW43439", True)
+            zephyr_add_prj_conf("CYW43439_MURATA_1YN", True)
+            # CYW43439 startup allocations exceed the 15 KB used by the 4343W board.
+            zephyr_add_prj_conf_min("HEAP_MEM_POOL_SIZE", 32 * 1024)
+        if "zephyr_ble_tracker" in CORE.config or "zephyr_ble_server" in CORE.config:
+            zephyr_add_overlay(_BT_OVERLAY)
+            # Selects the Murata 1YN controller patch in hal_infineon's btstack-integration.
+            zephyr_add_prj_conf("CYW43439", True)
+            zephyr_add_prj_conf("CYW43439_MURATA_1YN", True)
+            zephyr_add_blobs(*VARIANT.transport_blobs["ble"])
 
 
 def _mcuboot_to_code(signing_key: Path | None) -> None:

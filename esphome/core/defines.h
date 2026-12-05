@@ -955,6 +955,11 @@
 #define USE_ZEPHYR_MCUBOOT
 // All USE_ZEPHYR variants default to BSD sockets.
 #define USE_SOCKET_IMPL_BSD_SOCKETS
+// Emitted by zephyr_ble_tracker/__init__.py.
+#define USE_ZEPHYR_BLE_TRACKER
+#ifndef USE_BLE_SCAN_RESPONSE_MERGER
+#define USE_BLE_SCAN_RESPONSE_MERGER
+#endif
 // Emitted by zephyr/variants/nrf52.py when advanced: dfu: is set.
 #define USE_ZEPHYR_NRF52_DFU
 // Emitted by zephyr/variants/nrf52.py for an Adafruit bootloader.
