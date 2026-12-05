@@ -149,9 +149,9 @@ jobs:
         if: steps.smoke.outputs.enabled == 'true'
         shell: bash
         run: |
-          ref='refs/tags/ifx-psoc6-v4.5.0-ota.1^{}'
+          ref='refs/tags/ifx-psoc6-v4.5.0-ota.2^{}'
           resolved=$(git ls-remote --exit-code https://github.com/ederjc/zephyr.git "$ref")
-          if [[ "$resolved" != "8251a8ede5c1e51b24e4dff5f49f17042c7ac7af"$'\t'"$ref" ]]; then
+          if [[ "$resolved" != "ea8f4d12b80a9b0b72713347df028791af2db4fd"$'\t'"$ref" ]]; then
             echo "::error::The OTA Zephyr tag no longer points to the reviewed commit."
             exit 1
           fi
