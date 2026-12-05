@@ -907,3 +907,14 @@ def check_signed_images_validated(build_dir: Path) -> None:
             "west flash, and MCUboot does not boot the unsigned app; recompile "
             "before flashing"
         )
+
+
+def check_ota_image_validated(image: Path) -> None:
+    """Fail before an OTA upload of an MCUboot build's own signed image unless it
+    passed the build checks, as an interrupted build can leave one behind."""
+    if is_mcuboot_build(image.parent) and image.name not in validated_images(
+        image.parent
+    ):
+        raise EsphomeError(
+            f"{image} did not pass the build checks; recompile before uploading"
+        )
