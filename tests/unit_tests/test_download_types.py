@@ -178,10 +178,10 @@ APP = ".west_build/zephyr/zephyr/"
 @pytest.mark.parametrize(
     ("built", "expected"),
     [
-        # RP2040/RP2350 with MCUboot
+        # RP2040/RP2350 with MCUboot: its UF2 holds the unsigned app
         (
             [f"{APP}zephyr.uf2", f"{APP}zephyr.hex", f"{APP}zephyr.signed.bin"],
-            ["zephyr.uf2", "zephyr.signed.bin"],
+            ["zephyr.signed.bin"],
         ),
         # MCUboot rejects the unsigned app HEX; offer MCUboot with the signed app
         (
@@ -283,6 +283,41 @@ def test_zephyr_offers_only_validated_mcuboot_images(
         tmp_path, *MCUBOOT_IMAGES, config=MCUBOOT_CONFIG, record=record
     )
     assert files == expected
+
+
+@pytest.mark.parametrize("extra", [f"{APP}zephyr.uf2", "firmware.zip"])
+@pytest.mark.parametrize(
+    "record",
+    [pytest.param(None, id="validated"), pytest.param({}, id="unvalidated")],
+)
+def test_zephyr_never_offers_the_uf2_or_dfu_package_of_an_mcuboot_build(
+    tmp_path: Path, extra: str, record: dict[str, str] | None
+) -> None:
+    """Both hold the unsigned app, which MCUboot does not boot, so neither is
+    offered (let alone recommended) beside or instead of the signed images."""
+    files = _zephyr_files(
+        tmp_path, *MCUBOOT_IMAGES, extra, config=MCUBOOT_CONFIG, record=record
+    )
+    assert files == (
+        ["zephyr.factory.hex", "zephyr.signed.bin"] if record is None else []
+    )
+
+
+@pytest.mark.parametrize(
+    ("built", "expected"),
+    [
+        ([f"{APP}zephyr.uf2", f"{APP}zephyr.hex"], ["zephyr.uf2"]),
+        (
+            [f"{APP}zephyr.hex", "firmware.zip"],
+            ["zephyr.hex", "../../../firmware.zip"],
+        ),
+    ],
+)
+def test_zephyr_offers_the_uf2_and_dfu_package_without_mcuboot(
+    tmp_path: Path, built: list[str], expected: list[str]
+) -> None:
+    config = "# CONFIG_BOOTLOADER_MCUBOOT is not set\n"
+    assert _zephyr_files(tmp_path, *built, config=config) == expected
 
 
 def test_zephyr_offers_no_mcuboot_images_without_a_record(tmp_path: Path) -> None:

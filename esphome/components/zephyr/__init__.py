@@ -1984,13 +1984,14 @@ def get_download_types(storage_json: StorageJSON) -> list[dict[str, str]]:
     app_dir = Path(storage_json.firmware_bin_path).parent
     mcuboot = is_mcuboot_build(app_dir)
     # As for flashing and OTA, an MCUboot build offers only the signed images and
-    # factory HEX that passed its checks, not ones an interrupted build left behind
+    # factory HEX that passed its checks, not ones an interrupted build left behind.
+    # Its UF2 and serial DFU package hold the unsigned app, so it never offers them.
     validated = validated_images(app_dir) if mcuboot else set()
 
     def offered(name: str) -> bool:
         return name in validated if mcuboot else (app_dir / name).is_file()
 
-    if (app_dir / "zephyr.uf2").is_file():
+    if not mcuboot and (app_dir / "zephyr.uf2").is_file():
         types = [
             {
                 "title": "UF2 package (recommended)",
@@ -2032,7 +2033,7 @@ def get_download_types(storage_json: StorageJSON) -> list[dict[str, str]]:
         types = []
     # nRF52 serial DFU package, written next to the build's zephyr/ directory
     dfu_package = Path("..", "..", "..", "firmware.zip")
-    if (app_dir / dfu_package).is_file():
+    if not mcuboot and (app_dir / dfu_package).is_file():
         types.append(
             {
                 "title": "DFU package",

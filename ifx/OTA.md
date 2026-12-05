@@ -129,6 +129,8 @@ anywhere else, or that cannot be read, fails the build like any other check.
   HEX, `zephyr.signed.hex` and `zephyr.signed.bin` only while they match the
   record, so it offers nothing from a build interrupted after signing. A
   factory HEX without a matching record falls back to a matching signed HEX.
+  It never offers an MCUboot build's `zephyr.uf2` or serial DFU package
+  (`firmware.zip`), which hold the unsigned app.
 
 Recompile to flash or upload again. The PSoC 6 build itself still needs both
 signed images, which it verifies and merges into the factory HEX.
@@ -137,10 +139,13 @@ Known gaps, accepted for now:
 
 - UF2 files a runner may name (`uf2_file` in `runners.yaml`) are not checked
   against the record. No PSoC 6 runner uses UF2.
-- The dashboard's download handler belongs to
-  [device-builder](https://github.com/esphome/device-builder), not ESPHome. It
-  lists what `get_download_types()` returns (plus debug ELFs), but serves any
-  file in the build directory requested by name, without checking the record.
+- The dashboard's download list and handler belong to
+  [device-builder](https://github.com/esphome/device-builder), not ESPHome,
+  and do not check the record. Besides what `get_download_types()` returns,
+  the list adds, whenever they exist in the build directory (the app's
+  directory), `firmware.elf` and an nRF52-style mcumgr update image
+  `zephyr/app_update.bin`. The handler serves any file in the build directory
+  requested by name.
 - Uploads with mcumgr (SMP over BLE or UDP) do not go through ESPHome and
   do not check the record. Upload only the `zephyr.signed.bin` of a build
   that passed.
