@@ -151,6 +151,44 @@ def test_a_reserved_counter_may_keep_the_pinctrl_label_pwm_would_use(
     assert "&pwm1_1 {" in overlay.split("&peri0_group0_16bit_15 {", 1)[1]
 
 
+def test_a_reserved_counter_may_keep_the_pinctrl_label_through_a_macro(
+    tmp_path: Path,
+) -> None:
+    """As above, with the counter and the label spelled by macros: only the
+    preprocessed devicetree shows them."""
+    app = (
+        "#define COUNTER(n) tcpwm##n\n"
+        "#define PWM(n) pwm##n\n"
+        "#define CUSTOM(n) pwm##n##_default_custom\n"
+    ) + (
+        (_APP_PWM0_0 % ("COUNTER(0_0)", "PWM(0_0)"))
+        .replace("app_pwm:", "CUSTOM(0_0):")
+        .replace("&app_pwm", "&CUSTOM(0_0)")
+    )
+    code, output, overlay = _generate(
+        tmp_path, "app-pwm-macro-label", app, _pwm(("P9.6", "1kHz"))
+    )
+    assert code == 0, output
+    assert "esphome_pwm_p9_6: &pwm1_1 {" in overlay
+
+
+@pytest.mark.parametrize("pwm_first", [False, True])
+def test_the_app_overlay_may_refer_to_other_builders_nodes(
+    tmp_path: Path, pwm_first: bool
+) -> None:
+    """The ADC's zephyr,user node comes from an overlay builder, after the app
+    overlay, in either YAML order."""
+    app = "/ { aliases { adc-user = &{/zephyr,user}; }; };\n"
+    parts = [_adc("P10.2"), _pwm(("P9.6", "1kHz"))]
+    if pwm_first:
+        parts.reverse()
+    code, output, overlay = _generate(
+        tmp_path, "app-user-alias", app, {**parts[0], **parts[1]}
+    )
+    assert code == 0, output
+    assert "esphome_pwm_p9_6: &pwm0_0 {" in overlay
+
+
 def test_counters_are_chosen_for_the_one_divider_a_macro_leaves(
     tmp_path: Path,
 ) -> None:

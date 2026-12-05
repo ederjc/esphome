@@ -187,12 +187,11 @@ UART, I2C or SPI controller that ESPHome uses is an error. So are the Wi-Fi pins
 to P2.5, `WL_REG_ON` on P2.6 and host wake on P4.1) when `wifi:` is
 configured, the Bluetooth pins (SCB2 HCI UART on P3.0 to P3.3 and `BT_REG_ON`
 on P3.4) when `zephyr_ble_tracker:` or `zephyr_ble_server:` is configured, and
-P10.4/P10.5 with a `zephyr_dmic` microphone. A counter that the
-board devicetree enables as a legacy `infineon,counter` (`counterB_N`) is also
-an error. The allocation skips the counters whose `pwmB_N` or `tcpwmB_N` the
-`framework: overlays: app:` text names, or that the devicetree without the PWM
-overlay enables or changes from the board (also through a macro), so the
-overlay keeps them. In the final devicetree, `pwmB_N` and `tcpwmB_N` must be enabled,
+P10.4/P10.5 with a `zephyr_dmic` microphone. The allocation skips the
+counters whose `pwmB_N`, `tcpwmB_N` or legacy `infineon,counter`
+(`counterB_N`) the `framework: overlays: app:` text names, or that the
+devicetree without the PWM overlay enables or changes from the board (also
+through a macro), so the overlay keeps them. In the final devicetree, `pwmB_N` and `tcpwmB_N` must be enabled,
 `pwmB_N` must keep the generated pinctrl (the pin only) and divider,
 `counterB_N` must be disabled, and the divider must be enabled with the
 chosen `clock-div` and no other enabled consumer. Otherwise compilation fails
@@ -202,8 +201,10 @@ and names the node that the app overlay or a component changed.
 
 For each pin, ESPHome adds a pinctrl node
 `DT_CAT1_PINMUX(port, pin, HSIOM_SEL_ACT_0 or 1)` with `drive-push-pull`,
-enables `tcpwmB_N` and `pwmB_N` and clocks the PWM node from a peripheral
-divider. Each counter uses the smallest ratio of `clk_peri` that fits its
+enables `tcpwmB_N` and `pwmB_N`, adds the label `esphome_pwm_pX_Y` (for
+example `esphome_pwm_p9_6`) to `pwmB_N` and clocks it from a peripheral
+divider. The generated C++ code refers to that label, so it doesn't depend on
+which counter the overlay builder chooses. Each counter uses the smallest ratio of `clk_peri` that fits its
 period into the counter: 1 (100 MHz) on the 32-bit TCPWM0 counters. For
 example, 1 kHz is 100000 counts at 100 MHz on TCPWM0, and 50000 counts at
 50 MHz (`clock-div = <2>`) on TCPWM1. Counters with the same ratio share a
@@ -219,29 +220,27 @@ run time. ESPHome never changes the ratio of an existing consumer:
 - Configuration validation runs before the Zephyr workspace is installed, so
   it only skips the dividers whose labels the `framework: overlays: app:` text
   mentions, and fails when the ratio ranges cannot be covered.
-- Code generation, before the C++ code references the counters, repeats the
-  assignment once on the devicetree without the PWM overlay: the board, the
-  component fragments and the preprocessed app overlay. The PWM platform
-  generates its code at late priority, after the other components have
-  generated their fragments, so the result doesn't depend on the YAML order:
-  an app overlay may change a generated ADC channel even if `output:` comes
-  before `sensor:`. It
-  uses the counters and dividers that this devicetree leaves alone. A divider
-  that is enabled, assigned to any node, or changed from the board is in use,
-  so `#define`s and macros cannot hide one. The counters are chosen for the
-  dividers that are really free, so with one free divider, P9.6 at 1 kHz,
-  P10.4 at 4 Hz and P6.0 at 7640 ns use `pwm1_1`, `pwm0_0` and `pwm1_8` at
-  ratio 2.
-- The PWM overlay builder checks that the devicetree without the PWM overlay,
-  now with every component fragment, still leaves those counters and dividers
-  alone, and fails otherwise. The final devicetree check above then confirms
-  the result.
+- The PWM overlay builder runs after all other overlay builders and repeats
+  the assignment once on the devicetree that the build sees without the PWM
+  overlay: the board, every component fragment and the app overlay, through
+  the C preprocessor. The result therefore doesn't depend on the YAML order,
+  and the app overlay may refer to nodes that components generate, such as an
+  ADC channel or `/zephyr,user`. The builder uses the counters and dividers
+  that this devicetree leaves alone. A divider that is enabled, assigned to
+  any node, or changed from the board is in use, so `#define`s and macros
+  cannot hide one. The counters are chosen for the dividers that are really
+  free, so with one free divider, P9.6 at 1 kHz, P10.4 at 4 Hz and P6.0 at
+  7640 ns use `pwm1_1`, `pwm0_0` and `pwm1_8` at ratio 2. The final devicetree
+  check above then confirms the result.
 
-Both read that devicetree with pinctrl nodes `pwmB_N_default_custom` appended,
-so the app overlay may refer to them, for example from `aliases`. These nodes
-are only added for the counters the pins may get, and only for labels that the
-app overlay doesn't define. An app overlay that keeps `pwm0_0` may therefore
-give its own pinctrl node the label `pwm0_0_default_custom`.
+That devicetree gets pinctrl nodes `pwmB_N_default_custom` for the counters
+the pins may get, so the app overlay may refer to them, for example from
+`aliases`. A node is only added when the preprocessed devicetree doesn't
+define its label, so an app overlay that keeps `pwm0_0` may give its own
+pinctrl node the label `pwm0_0_default_custom`, also through a macro. The
+label search does not parse the devicetree: a string containing
+`pwm0_0_default_custom:` also suppresses the node, and a reference to it then
+fails with an undefined-label error.
 
 The ratios assume `clk_peri` = 100 MHz, as on `cy8ckit_062s2_ai`. The driver
 itself reads the real divider frequency. The counts follow the driver: PDL's

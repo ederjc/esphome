@@ -20,7 +20,6 @@ from esphome.components.zephyr import (
 )
 from esphome.components.zephyr.const import CONF_OVERLAYS, KEY_BOARD
 from esphome.components.zephyr.dts_lookup import (
-    dts_node_enabled,
     edt_clock_sources,
     edt_node,
     edt_pinmux_users,
@@ -38,7 +37,7 @@ from esphome.const import (
     CONF_NUMBER,
     CONF_PIN,
 )
-from esphome.core import CORE, CoroPriority, EsphomeError, coroutine_with_priority
+from esphome.core import CORE, EsphomeError
 import esphome.final_validate as fv
 from esphome.types import ConfigType
 
@@ -655,9 +654,13 @@ def _psoc6_unused_dividers(edt: Any) -> list[str]:
 
 
 def _psoc6_configured_counter(edt: Any, changed: set[str], label: str) -> str | None:
-    """pwmB_N's node or its tcpwmB_N parent if edt enables it or changes it from
-    the board, else None."""
-    for name in (label, label.replace("pwm", "tcpwm", 1)):
+    """pwmB_N's node, its tcpwmB_N parent or the legacy counterB_N node for the
+    same counter if edt enables it or changes it from the board, else None."""
+    for name in (
+        label,
+        label.replace("pwm", "tcpwm", 1),
+        label.replace("pwm", "counter", 1),
+    ):
         node = edt_node(edt, name)
         if name in changed or (node is not None and node.status == "okay"):
             return name
@@ -665,14 +668,12 @@ def _psoc6_configured_counter(edt: Any, changed: set[str], label: str) -> str | 
 
 
 def _psoc6_pre_pwm_edt(zephyr_pwm_conf: list[ConfigType], reserved: set[int]) -> Any:
-    """The application devicetree without the PWM overlay, as far as code
-    generation has produced it: the board, the component fragments so far and
-    `framework: overlays: app:`, which is appended at the end of code
-    generation. Placeholder nodes stand in for the pinctrl nodes of the
-    counters that the pins may get (those that reach them, but not reserved)
-    and that overlay doesn't label itself, so that its references to them
-    resolve."""
-    app_overlay = _psoc6_app_overlay(CORE.config[CORE.target_platform])
+    """The application devicetree without the PWM overlay: the board, the
+    component fragments, `framework: overlays: app:` and the output of the
+    other overlay builders, which have run. Stubs define the pinctrl node labels
+    of the counters that the pins may get (those that reach them, but not
+    reserved), so that references from that overlay to them resolve, unless
+    the preprocessed devicetree defines those labels itself."""
     labels = _pwm_node_labels()
     pin_routes = zephyr_variant().pwm_pin_routes
     blocks = {
@@ -682,18 +683,20 @@ def _psoc6_pre_pwm_edt(zephyr_pwm_conf: list[ConfigType], reserved: set[int]) ->
         if route.block not in reserved
     }
     names = [f"{labels[block]}_default_custom" for block in sorted(blocks)]
-    placeholders = "".join(
-        f"\n  {name}: {name} {{ pinmux = <0>; }};"
-        for name in names
-        if not re.search(rf"\b{name}\s*:", app_overlay)
+    return get_app_edt(
+        label_stubs={
+            name: f"&pinctrl {{ {name}: {name} {{ pinmux = <0>; }}; }};"
+            for name in names
+        }
     )
-    return get_app_edt(f"{app_overlay}\n&pinctrl {{{placeholders}\n}};")
 
 
 def _psoc6_allocate_for_board() -> None:
-    """Redo the PSOC 6 allocation once, at code generation, with the counters
-    and clock dividers that the devicetree without the PWM overlay leaves
-    alone, before to_code() fixes the counters in the generated C++."""
+    """Redo the PSOC 6 allocation once, in the PWM overlay builder, with the
+    counters and clock dividers that the devicetree without the PWM overlay
+    leaves alone. The builder runs after the other overlay builders, so that
+    devicetree is the one the build sees; the generated C++ refers to the
+    counters through _psoc6_output_label(), so it doesn't depend on them."""
     data = _get_data()
     if (zephyr_pwm_conf := data.psoc6_conf) is None:
         return
@@ -718,52 +721,27 @@ def _psoc6_allocate_for_board() -> None:
         ) from err
 
 
-def _psoc6_claim_pin(label: str, pin: int) -> bool:
-    """Take pin for the PWM node label and return whether its output is inverted.
+def _psoc6_output_label(pin: int) -> str:
+    """The label that the PWM overlay adds to the counter it gives pin, e.g.
+    esphome_pwm_p9_6: the generated C++ refers to the counter by it."""
+    port, pin_in_port = divmod(pin, zephyr_variant().gpio_port_width)
+    return f"esphome_pwm_p{port}_{pin_in_port}"
 
-    Disables the board nodes whose pinctrl claims the pin, and rejects a counter
-    that the board already uses through the legacy infineon,counter driver: both
-    would program the same TCPWM counter. _psoc6_check_devicetree() checks the
-    final devicetree again. A line_compl pin carries the inverted counter
-    output."""
+
+def _psoc6_claim_pin(pin: int) -> bool:
+    """Take pin for its PWM counter and return whether its output is inverted.
+
+    Disables the board nodes whose pinctrl claims the pin; the final devicetree
+    check accepts only the counter labeled _psoc6_output_label(pin) there. A
+    line_compl pin carries the inverted counter output; all routes to a pin
+    use the same line."""
     from esphome.components.infineon.zephyr_variants.infineon_psoc6_family import (  # noqa: PLC0415
         claim_board_pin,
     )
 
-    claim_board_pin(pin, "PWM", label)
-    counter = label.replace("pwm", "counter", 1)
-    if dts_node_enabled(zephyr_data()[KEY_BOARD], counter):
-        raise EsphomeError(
-            f"PWM pin {pin} needs TCPWM counter '{counter}', which the board "
-            "devicetree enables as a counter"
-        )
+    claim_board_pin(pin, "PWM", _psoc6_output_label(pin))
     zephyr_add_devicetree_check(_psoc6_check_devicetree)
-    return _get_data().pin_routes[pin].complementary
-
-
-def _psoc6_check_allocation_unused(edt: Any, labels: list[str]) -> None:
-    """Reject a counter or divider of the allocation that the application
-    devicetree without the PWM overlay (edt) configures after all, e.g. through
-    a component fragment generated after the allocation: the PWM overlay would
-    take it over."""
-    data = _get_data()
-    changed = get_labels_changed_from_board(zephyr_data()[KEY_BOARD], edt)
-    unused = _psoc6_unused_dividers(edt)
-    for block in data.pwm_blocks:
-        label = labels[block.id]
-        divider = data.block_clocks[block.id][0]
-        if name := _psoc6_configured_counter(edt, changed, label):
-            problem = f"TCPWM counter '{label}', but it already configures '{name}'"
-        elif divider not in unused:
-            problem = f"clock divider '{divider}', but it already uses it"
-        else:
-            continue
-        port, pin = divmod(block.pins[0], zephyr_variant().gpio_port_width)
-        raise EsphomeError(
-            f"PWM pin P{port}.{pin} needs {problem} in the application devicetree "
-            "(an ESPHome component or `framework: overlays: app:`); remove that "
-            "configuration or choose another PWM pin"
-        )
+    return zephyr_variant().pwm_pin_routes[pin][0].complementary
 
 
 def _psoc6_check_devicetree(edt: Any) -> None:
@@ -846,9 +824,6 @@ def _overlay_pwm_psoc6(pwm_blocks: list[PWMBlock], labels: list[str]) -> str:
         &pinctrl {{
          {"\n".join(pinctrls)}
         }};"""
-    # The pinctrl nodes go in first, so that references from
-    # `framework: overlays: app:` to their labels resolve.
-    _psoc6_check_allocation_unused(get_app_edt(f"{include}\n{pinctrl_part}"), labels)
     block_clocks = _get_data().block_clocks
     parts = [include]
     for block in pwm_blocks:
@@ -858,7 +833,7 @@ def _overlay_pwm_psoc6(pwm_blocks: list[PWMBlock], labels: list[str]) -> str:
             status = "okay";
         }};
 
-        &{label} {{
+        {_psoc6_output_label(block.pins[0])}: &{label} {{
             status = "okay";
             pinctrl-0 = <&{label}_default_custom>;
             pinctrl-names = "default";
@@ -877,11 +852,12 @@ def _overlay_pwm_psoc6(pwm_blocks: list[PWMBlock], labels: list[str]) -> str:
 
 
 def _overlay_pwm() -> str:
+    if CORE.using_zephyr and zephyr_variant_family_name() == "infineon_psoc6":
+        _psoc6_allocate_for_board()
+        return _overlay_pwm_psoc6(_get_data().pwm_blocks, _pwm_node_labels())
     pwm_blocks: list[PWMBlock] = _get_data().pwm_blocks
     if CORE.using_zephyr:
         family = zephyr_variant_family_name()
-        if family == "infineon_psoc6":
-            return _overlay_pwm_psoc6(pwm_blocks, _pwm_node_labels())
         if family == "rpi_pico":
             return _overlay_pwm_rpi_pico(pwm_blocks)
         if family == "renesas":
@@ -889,13 +865,9 @@ def _overlay_pwm() -> str:
     return _overlay_pwm_nordic(pwm_blocks, _pwm_node_labels())
 
 
-# After the other components have generated their devicetree fragments, which
-# the PSOC 6 allocation reads, so the result doesn't depend on the YAML order.
-@coroutine_with_priority(CoroPriority.LATE)
 async def to_code(config: ConfigType) -> None:
     zephyr_add_prj_conf("PWM", True)
-    if CORE.using_zephyr and zephyr_variant_family_name() == "infineon_psoc6":
-        _psoc6_allocate_for_board()
+    psoc6 = CORE.using_zephyr and zephyr_variant_family_name() == "infineon_psoc6"
     pin = config[CONF_PIN]
     pwm_blocks: list[PWMBlock] = _get_data().pwm_blocks
     pwm_block = next(
@@ -913,12 +885,15 @@ async def to_code(config: ConfigType) -> None:
     else:
         channel_id = pwm_block.pins.index(pin[CONF_NUMBER])
 
-    zephyr_add_overlay_builder(_overlay_pwm)
+    # The PSOC 6 builder allocates the counters on the devicetree that the other
+    # builders complete
+    zephyr_add_overlay_builder(_overlay_pwm, last=psoc6)
 
     pin_inverted = pin.get(CONF_INVERTED, False)
     label = _pwm_node_labels()[pwm_block.id]
-    if CORE.using_zephyr and zephyr_variant_family_name() == "infineon_psoc6":
-        pin_inverted ^= _psoc6_claim_pin(label, pin[CONF_NUMBER])
+    if psoc6:
+        label = _psoc6_output_label(pin[CONF_NUMBER])
+        pin_inverted ^= _psoc6_claim_pin(pin[CONF_NUMBER])
     var = cg.new_Pvariable(
         config[CONF_ID],
         cg.RawExpression(f"DEVICE_DT_GET_OR_NULL(DT_NODELABEL({label}))"),

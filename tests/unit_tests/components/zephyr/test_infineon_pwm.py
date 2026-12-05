@@ -19,12 +19,14 @@ from esphome.components.zephyr.const import KEY_OVERLAY, KEY_ZEPHYR
 from esphome.components.zephyr.variants import PWMPinRoute
 from esphome.components.zephyr_pwm.output import (
     _get_data,
+    _overlay_pwm,
     _overlay_pwm_psoc6,
     _psoc6_allocate,
     _psoc6_allocate_for_board,
     _psoc6_claim_pin,
     _psoc6_clock_div_range,
     _psoc6_free_dividers,
+    _psoc6_output_label,
     _psoc6_unused_dividers,
 )
 import esphome.config_validation as cv
@@ -33,6 +35,7 @@ from esphome.const import (
     CONF_NUMBER,
     CONF_PIN,
     KEY_CORE,
+    KEY_TARGET_FRAMEWORK,
     KEY_TARGET_PLATFORM,
 )
 from esphome.core import CORE, EsphomeError
@@ -90,6 +93,12 @@ def test_routes_follow_the_pdl_pin_table() -> None:
     assert VARIANT.pwm_counter_bits[9] == 16
 
 
+def test_every_route_to_a_pin_has_the_same_polarity() -> None:
+    """The generated C++ sets the polarity before the counter is chosen."""
+    for routes in VARIANT.pwm_pin_routes.values():
+        assert len({route.complementary for route in routes}) == 1
+
+
 def test_pins_sharing_a_counter_use_the_other_tcpwm() -> None:
     """P9.6 and P10.4 are both TCPWM0 counter 0; P10.4 falls back to TCPWM1."""
     blocks, routes = _allocate(P9_6, P10_4)
@@ -125,6 +134,7 @@ def test_overlay_for_a_32_bit_counter() -> None:
     overlay = _overlay_pwm_psoc6(blocks, LABELS)
     assert "pinmux = <DT_CAT1_PINMUX(9, 6, HSIOM_SEL_ACT_0)>;" in overlay
     assert "&tcpwm0_0 {" in overlay
+    assert "esphome_pwm_p9_6: &pwm0_0 {" in overlay
     assert "pinctrl-0 = <&pwm0_0_default_custom>;" in overlay
     assert "clocks = <&peri0_group0_16bit_15>;" in overlay
     assert "clock-div = <1>;" in overlay
@@ -305,7 +315,9 @@ def kit(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
     edt.app = SimpleNamespace(scc_order=edt.scc_order)
     edt.final = SimpleNamespace(scc_order=edt.scc_order)
 
-    def get_edt(board: str, app_overlay: str = "", app_overlay_dir=None):
+    def get_edt(
+        board: str, app_overlay: str = "", app_overlay_dir=None, label_stubs=None
+    ):
         if app_overlay_dir is None:
             return edt
         return edt.final if "clock-div" in app_overlay else edt.app
@@ -331,7 +343,7 @@ def _final_pwm(
         *nodes,
         div,
         _node([label.replace("pwm", "tcpwm", 1)]),
-        _node([label], pin, props=_clocks(div)),
+        _node([label, _psoc6_output_label(pin)], pin, props=_clocks(div)),
     ]
 
 
@@ -345,29 +357,34 @@ def test_line_compl_pin_is_inverted_and_released_from_the_board_uart(
     kit: SimpleNamespace,
 ) -> None:
     _allocate(P10_1)
-    assert _psoc6_claim_pin("pwm0_6", P10_1) is True
+    assert _psoc6_claim_pin(P10_1) is True
     assert '&scb1 { status = "disabled"; };' in zephyr_data()[KEY_OVERLAY][""]
 
 
 def test_line_pin_is_not_inverted(kit: SimpleNamespace) -> None:
     _allocate(P9_6)
-    assert _psoc6_claim_pin("pwm0_0", P9_6) is False
+    assert _psoc6_claim_pin(P9_6) is False
 
 
-def test_counter_enabled_by_the_board_is_rejected(kit: SimpleNamespace) -> None:
+def test_a_counter_the_board_enables_as_a_counter_is_left_to_it(
+    kit: SimpleNamespace,
+) -> None:
+    """counter0_6 and pwm0_6 would program the same TCPWM counter."""
+    CORE.data.setdefault(KEY_CORE, {})[KEY_TARGET_PLATFORM] = "infineon"
+    CORE.config["infineon"] = {}
     kit.scc_order[1].status = "okay"
-    _allocate(P10_1)
-    with pytest.raises(EsphomeError, match="'counter0_6'"):
-        _psoc6_claim_pin("pwm0_6", P10_1)
+    _get_data().psoc6_conf = _pins(P10_1)
+    _psoc6_allocate_for_board()
+    assert _get_data().pin_routes[P10_1].block != 6
 
 
 def test_wifi_pins_are_rejected_when_wifi_is_configured(kit: SimpleNamespace) -> None:
     """The SDIO clock on P2.5 comes from ESPHome's Wi-Fi overlay, not the board."""
     _allocate(P2_5)
-    assert _psoc6_claim_pin("pwm0_0", P2_5) is True
+    assert _psoc6_claim_pin(P2_5) is True
     CORE.config["wifi"] = {"ssid": "x"}
     with pytest.raises(EsphomeError, match="P2.5 is used by 'wifi'"):
-        _psoc6_claim_pin("pwm0_0", P2_5)
+        _psoc6_claim_pin(P2_5)
 
 
 def test_bluetooth_pins_are_rejected_when_ble_is_configured(
@@ -376,10 +393,10 @@ def test_bluetooth_pins_are_rejected_when_ble_is_configured(
     """BT_REG_ON on P3.4 is a GPIO of ESPHome's Bluetooth overlay, not pinctrl."""
     p3_4 = 3 * 8 + 4
     _allocate(p3_4)
-    _psoc6_claim_pin("pwm0_4", p3_4)
+    _psoc6_claim_pin(p3_4)
     CORE.config["zephyr_ble_tracker"] = {}
     with pytest.raises(EsphomeError, match="P3.4 is used by 'zephyr_ble_tracker'"):
-        _psoc6_claim_pin("pwm0_4", p3_4)
+        _psoc6_claim_pin(p3_4)
 
 
 @pytest.mark.parametrize("i2c", [{}, {"dts_node_override": "scb0"}])
@@ -389,24 +406,24 @@ def test_pins_of_the_configured_i2c_bus_are_rejected(
     """i2c enables SCB0 with its board pinctrl on P0.2/P0.3, so PWM must not
     disable it or drive P0.2."""
     _allocate(P0_2)
-    assert _psoc6_claim_pin("pwm0_1", P0_2) is False
+    assert _psoc6_claim_pin(P0_2) is False
     assert '&scb0 { status = "disabled"; };' in zephyr_data()[KEY_OVERLAY][""]
     CORE.config["i2c"] = [i2c]
     with pytest.raises(EsphomeError, match="P0.2 is also used by 'scb0'"):
-        _psoc6_claim_pin("pwm0_1", P0_2)
+        _psoc6_claim_pin(P0_2)
 
 
 def test_software_spi_does_not_reserve_a_controller(kit: SimpleNamespace) -> None:
     CORE.config["spi"] = [{"interface": "software", "interface_index": None}]
     _allocate(P0_2)
-    assert _psoc6_claim_pin("pwm0_1", P0_2) is False
+    assert _psoc6_claim_pin(P0_2) is False
 
 
 def test_pins_of_the_configured_spi_bus_are_rejected(kit: SimpleNamespace) -> None:
     CORE.config["spi"] = [{"interface": "scb0", "interface_index": 0}]
     _allocate(P0_2)
     with pytest.raises(EsphomeError, match="P0.2 is also used by 'scb0'"):
-        _psoc6_claim_pin("pwm0_1", P0_2)
+        _psoc6_claim_pin(P0_2)
 
 
 def _generate(kit: SimpleNamespace, *pins: int) -> None:
@@ -414,7 +431,7 @@ def _generate(kit: SimpleNamespace, *pins: int) -> None:
     CORE.data.setdefault(KEY_CORE, {})[KEY_TARGET_PLATFORM] = "infineon"
     blocks, _ = _allocate(*pins)
     for block in blocks:
-        _psoc6_claim_pin(LABELS[block.id], block.pins[0])
+        _psoc6_claim_pin(block.pins[0])
     zephyr_add_overlay_builder(lambda: _overlay_pwm_psoc6(blocks, LABELS))
 
 
@@ -512,16 +529,31 @@ def test_dividers_come_from_the_application_devicetree(kit: SimpleNamespace) -> 
     assert "peri0_group0_16bit_15" not in overlay
 
 
-def test_a_divider_taken_after_the_allocation_is_rejected(
-    kit: SimpleNamespace,
+def test_the_overlay_builder_allocates_after_the_other_builders(
+    kit: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A fragment generated after to_code() fixed the allocation uses its divider."""
+    """A builder registered after the PWM output takes divider 15: the PWM
+    builder runs last, so it sees that and the C++ label stays valid."""
+    monkeypatch.setattr(zephyr, "clean_cmake_cache", lambda: None)
+    CORE.data.setdefault(KEY_CORE, {})[KEY_TARGET_PLATFORM] = "infineon"
+    CORE.data[KEY_CORE][KEY_TARGET_FRAMEWORK] = "zephyr"
+    CORE.config["infineon"] = {}
     _allocate(P9_6)
-    _divider_15_changed(kit)
-    with pytest.raises(
-        EsphomeError, match="clock divider 'peri0_group0_16bit_15', but it already"
-    ):
-        _overlay_pwm_psoc6(_get_data().pwm_blocks, LABELS)
+    _get_data().psoc6_conf = _pins(P9_6)
+    _psoc6_claim_pin(P9_6)
+    zephyr_add_overlay_builder(_overlay_pwm, last=True)
+
+    def other_builder() -> str:
+        _divider_15_changed(kit)
+        return "/* other builder */"
+
+    zephyr_add_overlay_builder(other_builder)
+    kit.final.scc_order = _final_pwm(kit, "pwm0_0", P9_6, DIVIDERS[1], 1)
+    copy_files()
+    overlay = (Path(CORE.build_path) / "zephyr" / "app.overlay").read_text()
+    assert overlay.index("/* other builder */") < overlay.index("esphome_pwm_p9_6:")
+    assert "esphome_pwm_p9_6: &pwm0_0 {" in overlay
+    assert "clocks = <&peri0_group0_16bit_14>;" in overlay
 
 
 def test_validation_skips_the_app_overlay_dividers_without_reading_the_board(
