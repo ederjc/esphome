@@ -38,7 +38,7 @@ from esphome.const import (
     CONF_NUMBER,
     CONF_PIN,
 )
-from esphome.core import CORE, EsphomeError
+from esphome.core import CORE, CoroPriority, EsphomeError, coroutine_with_priority
 import esphome.final_validate as fv
 from esphome.types import ConfigType
 
@@ -879,6 +879,9 @@ def _overlay_pwm() -> str:
     return _overlay_pwm_nordic(pwm_blocks, _pwm_node_labels())
 
 
+# After the other components have generated their devicetree fragments, which
+# the PSOC 6 allocation reads, so the result doesn't depend on the YAML order.
+@coroutine_with_priority(CoroPriority.LATE)
 async def to_code(config: ConfigType) -> None:
     zephyr_add_prj_conf("PWM", True)
     if CORE.using_zephyr and zephyr_variant_family_name() == "infineon_psoc6":

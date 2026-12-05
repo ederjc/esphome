@@ -221,6 +221,12 @@ def test_the_app_overlay_may_reference_the_generated_pinctrl(tmp_path: Path) -> 
             {**_adc("P10.2"), **_pwm(("P9.6", "1kHz"))},
             None,
         ),
+        (
+            "adc-channel-by-path-after-pwm",
+            "&{/soc/adc@409d0000/channel@2} { zephyr,acquisition-time = <0>; };\n",
+            {**_pwm(("P9.6", "1kHz")), **_adc("P10.2")},
+            None,
+        ),
     ],
 )
 def test_ownership_is_checked_on_the_final_devicetree(

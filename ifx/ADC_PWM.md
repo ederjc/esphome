@@ -221,7 +221,11 @@ run time. ESPHome never changes the ratio of an existing consumer:
   mentions, and fails when the ratio ranges cannot be covered.
 - Code generation, before the C++ code references the counters, repeats the
   assignment once on the devicetree without the PWM overlay: the board, the
-  component fragments generated so far and the preprocessed app overlay. It
+  component fragments and the preprocessed app overlay. The PWM platform
+  generates its code at late priority, after the other components have
+  generated their fragments, so the result doesn't depend on the YAML order:
+  an app overlay may change a generated ADC channel even if `output:` comes
+  before `sensor:`. It
   uses the counters and dividers that this devicetree leaves alone. A divider
   that is enabled, assigned to any node, or changed from the board is in use,
   so `#define`s and macros cannot hide one. The counters are chosen for the
