@@ -490,7 +490,12 @@ def _check_flash_map(
     protected = {slot0.path, slot1.path}
     if (boot := edt.label2node.get("boot_partition")) is not None:
         protected.add(boot.path)
-    ordered = sorted((*region, path) for path, region in regions.items())
+    # Outer regions first where they start together, so each one's later
+    # neighbours are what it may contain
+    ordered = sorted(
+        ((*region, path) for path, region in regions.items()),
+        key=lambda item: (item[0], -item[1], item[2]),
+    )
     for index, (_, end, path) in enumerate(ordered):
         for other_start, other_end, other in ordered[index + 1 :]:
             if other_start >= end:

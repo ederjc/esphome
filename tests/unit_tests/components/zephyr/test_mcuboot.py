@@ -685,11 +685,22 @@ def test_logical_offset_finds_partitions_anywhere_on_the_flash(
         check_mcuboot_swap_limit(tmp_path, image)
 
 
-def test_logical_offset_accepts_a_partition_nested_in_storage(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "reg",
+    [
+        _Reg(0x4000, 0x101FC000),
+        # Sharing the parent's start or its whole extent
+        _Reg(0x8000, 0x101F0000),
+        _Reg(0x10000, 0x101F0000),
+    ],
+)
+def test_logical_offset_accepts_a_partition_nested_in_storage(
+    tmp_path: Path, reg: _Reg
+) -> None:
     """A settings area wholly inside its storage_partition parent is no overlap."""
     image = _mcuboot_build(tmp_path, _LOGICAL_BOOT, 4096)
     edt = _psoc6_logical_edt()
-    _nested_in("storage_partition", _Reg(0x4000, 0x101FC000))(edt)
+    _nested_in("storage_partition", reg)(edt)
     _mcuboot_dir(tmp_path, edt)
     _uploader_config(tmp_path, _LOGICAL_APP, edt)
     with patch(_LOAD_EDTLIB):
