@@ -74,15 +74,22 @@ standalone `nrf52:` platform is rejected until someone builds and tests it.
 - **Intent and re-entrancy:** the tracker records whether scanning is wanted
   separately from whether the controller is scanning, and only (re)starts the
   controller while it is wanted. Automations run synchronously while reports
-  are delivered. When one of them calls `stop_scan`, `start_scan` or a mode
-  switch, the intent changes at once, but the controller change waits until
-  that delivery returns. Delivery stops after the report that requested a
-  stop. Reports still queued from a stopped scan are dropped.
+  are delivered and while `on_scan_end` fires. When one of them calls
+  `stop_scan` or `start_scan`, the intent changes at once, but the controller
+  change waits until that delivery returns, so start/stop automations cannot
+  recurse. `scan_running()` reports false as soon as a stop is requested, so
+  a `start_scan` action after it restarts the scan. Delivery stops after the
+  report that requested a stop. A stop requested from `on_scan_end` ends the
+  period that just ended, without a second `on_scan_end`. Reports still
+  queued from a stopped scan are dropped.
 - **Mode switch:** a running scan switches between active and passive by
   stopping and restarting the controller scan. The new mode is kept only if
   the restart succeeds. Otherwise the old mode is kept, the scan is marked
   stopped (`on_scan_end` fires), the request returns false, and the loop
-  retries the start in the old mode after the retry floor.
+  retries the start in the old mode after the retry floor. The request is
+  synchronous: during delivery to a running scan it is refused (false),
+  because the controller cannot restart there. An idle scanner takes the new
+  mode at once.
 - **Seam:** all Zephyr calls are in `bt_host_zephyr.cpp` behind `bt_host.h`.
   The host C++ tests run the scan state machine against a fake controller.
 - **Address:** `get_adapter_mac()` reports the host identity address, most
@@ -156,7 +163,7 @@ Build sizes (`arm-zephyr-eabi-size`, Zephyr `ifx-psoc6-v4.5.0-core.1`):
 | Fixture | text | data | bss | Flash used | RAM used |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `test-wifi.zephyr.yaml` | 490,824 | 4,452 | 189,636 | 495,280 B (24.4 %) | 196,184 B (18.7 %) |
-| `test-ble.zephyr.yaml` | 528,476 | 5,300 | 203,568 | 533,780 B (26.3 %) | 206 KB (20.1 %) |
+| `test-ble.zephyr.yaml` | 528,544 | 5,300 | 203,568 | 533,848 B (26.3 %) | 206 KB (20.1 %) |
 
 Bluetooth and the BLE consumers add about 38 KB of flash and 14 KB of RAM. This
 includes the 2 KiB enable-thread stack and the 1.3 KiB report queue. The
@@ -171,7 +178,7 @@ its default.
 | Config validation, variant/board gating, overlay, Kconfig and blob request | Unit tests in `tests/unit_tests/components/zephyr/test_zephyr_ble_tracker.py` |
 | Codegen of scan parameters, `BT` and `BT_OBSERVER` | Unit tests |
 | Hub-provider table | `tests/component_tests/ble_device_base/test_hub_binding.py` |
-| Scan control: stop or restart from `on_ble_advertise`, bounded drain, mode-switch failure recovery | Host C++ tests, `script/cpp_unit_test.py zephyr_ble_tracker` (`tests/components/zephyr_ble_tracker/`) |
+| Scan control: stop or restart from `on_ble_advertise` and `on_scan_end` (including the `start_scan` action helper), no `on_scan_end` recursion, bounded drain, truthful mode-switch results and failure recovery | Host C++ tests, `script/cpp_unit_test.py zephyr_ble_tracker` (`tests/components/zephyr_ble_tracker/`) |
 | Wi-Fi + tracker + consumers link into one image | Compile, fork CI step "Compile the PSoC 6 Wi-Fi + BLE scanner fixture" |
 | Board DTS branch builds Zephyr's observer sample | Local build only |
 | Controller power-up, patch download, `bt_enable()` success | **Hardware pending** |
