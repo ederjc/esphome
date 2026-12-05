@@ -122,8 +122,10 @@ jobs:
         run: |
           yamllint tests/components/infineon/test-rtc-deep-sleep.zephyr.yaml
           yamllint tests/components/infineon/test-deep-sleep-pin.zephyr.yaml
+          yamllint tests/components/infineon/test-deep-sleep-pin-timer.zephyr.yaml
           python -m esphome compile tests/components/infineon/test-rtc-deep-sleep.zephyr.yaml
           python -m esphome compile tests/components/infineon/test-deep-sleep-pin.zephyr.yaml
+          python -m esphome compile tests/components/infineon/test-deep-sleep-pin-timer.zephyr.yaml
       - name: Compile BMM350 firmware
         run: python -m esphome compile "$BMM350_SMOKE_CONFIG"
       - name: Compile onboard radar SPI identification

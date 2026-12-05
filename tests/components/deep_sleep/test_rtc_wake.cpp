@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <cerrno>
+#include <string>
 #include <vector>
 
 #include "esphome/components/deep_sleep/rtc_wake.h"
@@ -116,6 +117,88 @@ TEST(RtcWakeCheck, ReportsAReadFailure) {
   FakeRtc rtc;
   rtc.get_err = -EIO;
   EXPECT_EQ(rtc_wake_check(rtc, 100), -EIO);
+}
+
+// Records what rtc_wake_sleep() asks of the chip; power_off() and restart() return here
+struct FakeChip {
+  std::vector<std::string> steps;
+  bool locked{false};
+  int report_err{0};
+  uint32_t waited_ms{0};
+
+  void arm_wakeup_pin() { this->steps.emplace_back("arm pin"); }
+  unsigned int lock() {
+    this->locked = true;
+    return 7;
+  }
+  void unlock(unsigned int key) {
+    EXPECT_EQ(key, 7u);
+    this->locked = false;
+  }
+  void power_off() {
+    EXPECT_TRUE(this->locked);
+    this->steps.emplace_back("power off");
+  }
+  void wait(uint32_t ms) {
+    this->steps.emplace_back("wait");
+    this->waited_ms = ms;
+  }
+  void restart() { this->steps.emplace_back("restart"); }
+  void report(RtcWakeFallback fallback, int err) {
+    static const char *const NAMES[] = {"arm failed", "check failed", "deadline passed"};
+    this->steps.emplace_back(NAMES[static_cast<int>(fallback)]);
+    this->report_err = err;
+  }
+};
+
+using Steps = std::vector<std::string>;
+
+TEST(RtcWakeSleep, PowersOffWithTheWakeupPinArmed) {
+  FakeRtc rtc;
+  FakeChip chip;
+  rtc_wake_sleep(rtc, chip, 10'000);
+  EXPECT_EQ(chip.steps, (Steps{"arm pin", "power off"}));
+  EXPECT_EQ(rtc.alarms, std::vector<time_t>{1'700'000'011});
+  EXPECT_FALSE(chip.locked);
+}
+
+TEST(RtcWakeSleep, WaitsForTheWakeupPinWhenTheAlarmCannotBeSet) {
+  // E.g. the WCO did not start, so the RTC cannot run in Hibernate: the wakeup pin still ends the wait
+  FakeRtc rtc;
+  rtc.alarm_err = -ENOTSUP;
+  FakeChip chip;
+  rtc_wake_sleep(rtc, chip, 10'000);
+  EXPECT_EQ(chip.steps, (Steps{"arm failed", "wait", "restart"}));
+  EXPECT_EQ(chip.waited_ms, 10'000u);
+  EXPECT_EQ(chip.report_err, -ENOTSUP);
+}
+
+TEST(RtcWakeSleep, WaitsForTheWakeupPinWhenTheCheckFails) {
+  // Arming works, the read right before power-off fails
+  struct FlakyRtc : FakeRtc {
+    int reads{0};
+    int get_time(time_t &epoch) {
+      if (++this->reads > 1) {
+        return -EIO;
+      }
+      return FakeRtc::get_time(epoch);
+    }
+  } rtc;
+  FakeChip chip;
+  rtc_wake_sleep(rtc, chip, 2'000);
+  EXPECT_EQ(chip.steps, (Steps{"arm pin", "check failed", "wait", "restart"}));
+  EXPECT_EQ(chip.waited_ms, 2'000u);
+  EXPECT_EQ(chip.report_err, -EIO);
+  EXPECT_FALSE(chip.locked);
+}
+
+TEST(RtcWakeSleep, RestartsAtOnceOnceTheDeadlinePassed) {
+  FakeRtc rtc;
+  rtc.step = 3;
+  FakeChip chip;
+  rtc_wake_sleep(rtc, chip, 1'000);
+  EXPECT_EQ(chip.steps, (Steps{"arm pin", "deadline passed", "restart"}));
+  EXPECT_FALSE(chip.locked);
 }
 
 }  // namespace esphome::deep_sleep::testing

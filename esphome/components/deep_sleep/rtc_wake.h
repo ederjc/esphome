@@ -44,4 +44,49 @@ template<typename Rtc> int rtc_wake_check(Rtc &rtc, time_t wake) {
   return now >= wake ? 1 : 0;
 }
 
+/// Why rtc_wake_sleep() did not power the chip off.
+enum class RtcWakeFallback : uint8_t {
+  ARM_FAILED,       ///< setting the alarm failed
+  CHECK_FAILED,     ///< reading the RTC right before power-off failed
+  DEADLINE_PASSED,  ///< the alarm time came before power-off
+};
+
+/// Powers the chip off until the RTC alarm `ms` from now. If the alarm cannot be used, waits `ms` in RAM instead, and
+/// restarts as the wakeup would; if the alarm time already came, restarts at once. `Chip` provides:
+/// - `void arm_wakeup_pin()`: lets any wakeup pin wake the chip from power-off as well;
+/// - `unsigned int lock()` and `void unlock(unsigned int)`: lock and restore interrupts;
+/// - `void power_off()`: does not return on the chip;
+/// - `void wait(uint32_t ms)`: waits in RAM, ended early by any wakeup pin or wake request;
+/// - `void restart()`: does not return on the chip;
+/// - `void report(RtcWakeFallback, int err)`: logs why the chip did not power off.
+template<typename Rtc, typename Chip> void rtc_wake_sleep(Rtc &rtc, Chip &chip, uint32_t ms) {
+  time_t wake = 0;
+  int err = rtc_wake_arm(rtc, ms, wake);
+  if (err != 0) {
+    chip.report(RtcWakeFallback::ARM_FAILED, err);
+  } else {
+    chip.arm_wakeup_pin();
+    // The RTC interrupt takes an alarm that fires while the chip is awake, and the chip would then not wake until the
+    // next calendar match. With interrupts locked, a match after this check stays pending and ends the power-off.
+    const unsigned int key = chip.lock();
+    err = rtc_wake_check(rtc, wake);
+    if (err == 0) {
+      chip.power_off();
+    }
+    chip.unlock(key);
+    if (err == 0) {
+      return;
+    }
+    if (err > 0) {
+      // The sleep already lasted long enough: restart as the wakeup would
+      chip.report(RtcWakeFallback::DEADLINE_PASSED, 0);
+      chip.restart();
+      return;
+    }
+    chip.report(RtcWakeFallback::CHECK_FAILED, err);
+  }
+  chip.wait(ms);
+  chip.restart();
+}
+
 }  // namespace esphome::deep_sleep

@@ -1,0 +1,42 @@
+# Compile fixture: Hibernate until the RTC alarm or the wakeup pin (BMI270 INT2 on
+# P0.4), whichever comes first; a button press sleeps again for a shorter time.
+infineon:
+  variant: CY8C624A
+  board: cy8ckit_062s2_ai
+  framework:
+    source:
+      type: git
+      url: https://github.com/ederjc/zephyr.git
+      ref: feat/psoc6-rtc-poweroff
+
+logger:
+  early_message: true
+
+esphome:
+  name: psoc6-deep-sleep-pin-timer
+
+deep_sleep:
+  id: sleeper
+  run_duration: 30s
+  sleep_duration: 60s
+  wakeup_pin:
+    number: P0.4
+    inverted: true
+    mode:
+      input: true
+      pullup: true
+  wakeup_pin_mode: INVERT_WAKEUP
+
+binary_sensor:
+  - platform: gpio
+    id: user_button
+    pin:
+      number: P5.2
+      inverted: true
+      mode:
+        input: true
+        pullup: true
+    on_press:
+      - deep_sleep.enter:
+          id: sleeper
+          sleep_duration: 10s
