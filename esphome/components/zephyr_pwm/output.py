@@ -670,25 +670,27 @@ def _psoc6_configured_counter(edt: Any, changed: set[str], label: str) -> str | 
 def _psoc6_pre_pwm_edt(zephyr_pwm_conf: list[ConfigType], reserved: set[int]) -> Any:
     """The application devicetree without the PWM overlay: the board, the
     component fragments, `framework: overlays: app:` and the output of the
-    other overlay builders, which have run. Stubs define the pinctrl node labels
-    of the counters that the pins may get (those that reach them, but not
-    reserved), so that references from that overlay to them resolve, unless
-    the preprocessed devicetree defines those labels itself."""
+    other overlay builders, which have run. Stubs define the labels that the PWM
+    overlay adds: the pins' _psoc6_output_label()s, as empty nodes, and the
+    pinctrl node labels of the counters that the pins may get (those that reach
+    them, but not reserved). References from that overlay to them then resolve,
+    unless the preprocessed devicetree defines those labels itself."""
     labels = _pwm_node_labels()
     pin_routes = zephyr_variant().pwm_pin_routes
+    pins = [cfg[CONF_PIN][CONF_NUMBER] for cfg in zephyr_pwm_conf]
     blocks = {
         route.block
-        for cfg in zephyr_pwm_conf
-        for route in pin_routes.get(cfg[CONF_PIN][CONF_NUMBER], ())
+        for pin in pins
+        for route in pin_routes.get(pin, ())
         if route.block not in reserved
     }
-    names = [f"{labels[block]}_default_custom" for block in sorted(blocks)]
-    return get_app_edt(
-        label_stubs={
-            name: f"&pinctrl {{ {name}: {name} {{ pinmux = <0>; }}; }};"
-            for name in names
-        }
-    )
+    stubs = {
+        name: f"/ {{ {name}: {name} {{ }}; }};"
+        for name in map(_psoc6_output_label, pins)
+    }
+    for name in (f"{labels[block]}_default_custom" for block in sorted(blocks)):
+        stubs[name] = f"&pinctrl {{ {name}: {name} {{ pinmux = <0>; }}; }};"
+    return get_app_edt(label_stubs=stubs)
 
 
 def _psoc6_allocate_for_board() -> None:
