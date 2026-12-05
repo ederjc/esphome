@@ -184,7 +184,10 @@ UART, I2C or SPI controller that ESPHome uses is an error. So are the Wi-Fi pins
 to P2.5, `WL_REG_ON` on P2.6 and host wake on P4.1) when `wifi:` is
 configured, and P10.4/P10.5 with a `zephyr_dmic` microphone. A counter that the
 board devicetree enables as a legacy `infineon,counter` (`counterB_N`) is also
-an error. In the final devicetree, `pwmB_N` and `tcpwmB_N` must be enabled,
+an error. The allocation skips the counters whose `pwmB_N` or `tcpwmB_N` the
+`framework: overlays: app:` text names, so the overlay keeps them; when it
+configures one that a macro hides, code generation fails instead of taking the
+counter over. In the final devicetree, `pwmB_N` and `tcpwmB_N` must be enabled,
 `pwmB_N` must keep the generated pinctrl (the pin only) and divider,
 `counterB_N` must be disabled, and the divider must be enabled with the
 chosen `clock-div` and no other enabled consumer. Otherwise compilation fails
@@ -218,8 +221,13 @@ run time. ESPHome never changes the ratio of an existing consumer:
   devicetree generated so far (board, component fragments and the
   preprocessed app overlay). It skips every divider that is enabled, assigned
   to any node, or changed from the board, so `#define`s and macros cannot
-  hide one, and fails when too few remain. The final devicetree check above
-  then confirms the result.
+  hide one. With fewer free dividers than ratios, it shares ratios among
+  the free dividers (the counters stay), and fails only when that is
+  impossible. The final devicetree check above then confirms the result.
+
+The builder reads that devicetree with its pinctrl nodes
+(`pwmB_N_default_custom`) already appended, so the app overlay may refer to
+them, for example from `aliases`.
 
 The ratios assume `clk_peri` = 100 MHz, as on `cy8ckit_062s2_ai`. The driver
 itself reads the real divider frequency. The counts follow the driver: PDL's
@@ -242,6 +250,10 @@ fewer than 2 counts.
 
 - Unit tests:
   `python -m pytest -q --no-cov tests/unit_tests/components/zephyr/test_infineon_adc.py tests/unit_tests/components/zephyr/test_infineon_pwm.py`.
+- Ownership checks on the real `cy8ckit_062s2_ai` devicetree (code generation
+  with the PWM fixture's Zephyr workspace, run in the fork CI after that
+  fixture compiles):
+  `ESPHOME_IFX_DEVICETREE_TESTS=1 python -m pytest -q --no-cov tests/unit_tests/components/zephyr/test_infineon_psoc6_devicetree.py`.
 - Build: `python -m esphome compile tests/components/infineon/test-adc.zephyr.yaml`
   and `tests/components/infineon/test-pwm.zephyr.yaml` (1 kHz at 25 % on
   P9.6, 10 % on `user_led0`, and the ADC on P10.1).
