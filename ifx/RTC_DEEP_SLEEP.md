@@ -9,8 +9,9 @@ wakeup on P0.4 have passed on hardware; the other items are only compiled. See
 
 ## Zephyr dependency
 
-The [Zephyr branch `feat/psoc6-rtc-poweroff`](https://github.com/ederjc/zephyr/tree/feat/psoc6-rtc-poweroff)
-(head `c7db6bab56c02d58ae698ebd10266c2a62744438`, based on `ifx/v4.5.0`)
+The Zephyr tag `ifx-psoc6-v4.5.0-rtc.1`
+(`c7db6bab56c02d58ae698ebd10266c2a62744438`, from
+[ederjc/zephyr#6](https://github.com/ederjc/zephyr/pull/6), based on `ifx/v4.5.0`)
 provides:
 
 - PSOC 6 `sys_poweroff()`, which enters Hibernate. The SoC selects
@@ -121,8 +122,9 @@ narrow.
 The PSOC 6 RTC is in the backup domain. Its backup clock is the 32.768 kHz WCO,
 selected directly, because CLK_LF (and the ILO or PILO behind it) stops in
 Hibernate. The RTC should keep running through Hibernate, XRES, watchdog and
-software resets. It is lost when the backup supply loses power. Check on the
-kit whether VBACKUP is tied to the main supply; this has not been measured.
+software resets. It is lost when the backup supply loses power. On the
+CY8CKIT-062S2-AI the time was lost after a 10 s power-off, so set it again
+after power-up.
 
 If the WCO does not start within its startup timeout, the device still boots.
 CLK_LF and the RTC run from the ILO, which is far less accurate than the WCO
@@ -249,12 +251,12 @@ That is a Zephyr driver project, not part of M3b. `USB_UART_TYPE` stays `None`.
 
 | Item | Compiled | Hardware |
 | --- | --- | --- |
-| `zephyr_rtc` read and write | yes | needs test |
-| RTC keeps time through Hibernate and reset | n/a | needs test |
-| WCO startup on the kit | yes | needs test |
+| `zephyr_rtc` read and write | yes | passed |
+| RTC keeps time through Hibernate and reset | n/a | passed (XRES, 7 Hibernate cycles); lost on power-off |
+| WCO startup on the kit | yes | passed |
 | Boot without a running WCO (ILO fallback) | yes | not testable on a working kit |
 | Timed Hibernate with RTC alarm wakeup | yes | passed, 7 cycles |
-| Wakeup on P0.4 | yes | passed, 2 cycles, 0.25–0.43 s latency |
+| Wakeup on P0.4 | yes | passed, 2 cycles, 0.28–0.44 s latency |
 | Wakeup on P1.4 | yes | needs test |
 | Wakeup pin ends the RAM wait after an alarm failure | yes | needs a fault to test |
 | I/O unfreeze after wakeup | yes | needs test |
@@ -266,17 +268,17 @@ That is a Zephyr driver project, not part of M3b. `USB_UART_TYPE` stays `None`.
 | Hibernate current | n/a | needs a measurement |
 | USB CDC-ACM | no (driver missing) | n/a |
 
-The hardware results are from ESPHome `e692b9fe1` with Zephyr `c7db6bab56c`:
+The hardware results are from ESPHome `149c181d4` with Zephyr `c7db6bab56c`
+([evidence](https://github.com/ederjc/esphome/pull/41#issuecomment-7431519570)):
 
-- The `psoc6-rtc-deep-sleep` image completed 7 cycles of Hibernate and RTC
-  alarm wakeup.
-- The `psoc6-deep-sleep-pin` image (SHA-256 `1a67a048…`) completed 2 cycles.
+- The `psoc6-rtc-deep-sleep` image (SHA-256 `0bb53714…`) completed 7 cycles
+  of Hibernate and RTC alarm wakeup, 10–11 s after `Beginning sleep` for a
+  10 s sleep. The RTC kept the time across XRES and lost it across a 10 s
+  power-off.
+- The `psoc6-deep-sleep-pin` image (SHA-256 `f1c640a6…`) completed 2 cycles.
   Each cycle stayed silent in Hibernate for 60 s and woke when P0.4 was driven
   low by the BMI270 INT2 output, configured over I2C. It logged
-  `Reset reason: Waking up from low power mode` 0.25–0.43 s after the edge.
-
-Later commits restructured the sleep path in `deep_sleep_zephyr.cpp`; repeat
-these runs with the current images.
+  `Reset reason: Waking up from low power mode` 0.28–0.44 s after the edge.
 
 Python unit tests are in `tests/unit_tests/components/zephyr/test_rtc.py`,
 `test_deep_sleep.py` and `test_dts_lookup.py`. They cover:
