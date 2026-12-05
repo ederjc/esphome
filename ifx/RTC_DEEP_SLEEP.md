@@ -62,28 +62,21 @@ provides:
 - Board changes for `cy8ckit_062s2_ai`: WCO, LFCLK from WCO, and an enabled
   `rtc0` with the `rtc` alias and `wakeup-source`.
 
-The fixtures follow the branch, not a tag. After review:
+The fixtures use the integration tag `ifx-psoc6-v4.5.0-int.1`, which
+contains `rtc.1` (see [Zephyr reference](README.md#zephyr-reference)).
 
-1. Tag the reviewed commit, for example `ifx-psoc6-v4.5.0-rtc.1`.
-2. Change `ref:` in `tests/components/infineon/test-rtc-deep-sleep.zephyr.yaml`,
-   `test-deep-sleep-pin.zephyr.yaml` and `test-deep-sleep-pin-timer.zephyr.yaml`
-   to that tag.
-3. Pin the tag in [CI](../.github/workflows/ifx-ci.yml), as for PDM.
+Older tags such as `ifx-psoc6-v4.5.0-core.1` and `ifx-psoc6-v4.5.0-ota.2` have
+no PSOC 6 RTC node. With them, `zephyr_rtc` and a timed `deep_sleep` stop at
+code generation and report a missing real-time clock. Every `deep_sleep` also
+needs the Hibernate power-off from these commits.
 
-The default framework reference `ifx-psoc6-v4.5.0-core.1` has no PSOC 6 RTC
-node. With that reference, `zephyr_rtc` and a timed `deep_sleep` stop at code
-generation and report a missing real-time clock. Every `deep_sleep` also needs
-the Hibernate power-off from these commits. Move the default to a tag that
-contains them before users depend on it.
-
-The MCUboot OTA tag `ifx-psoc6-v4.5.0-ota.2` (see [OTA](OTA.md)) is on a
-separate line and does not contain these commits, nor does this branch contain
-the OTA commits. They merge without conflicts, but no tag contains both yet, so
-no fixture combines `deep_sleep` with `bootloader: mcuboot`. With MCUboot, a
-Hibernate wake is a reset that MCUboot boots. `safe_mode` confirms the running
+`int.1` also contains the MCUboot changes, and
+[`integration-ci.yaml`](integration-ci.yaml) compiles `deep_sleep` with
+`bootloader: mcuboot`. With MCUboot, a Hibernate wake is a reset that MCUboot
+boots. `safe_mode` confirms the running
 image at the orderly shutdown before Hibernate (`boot_is_good_on_shutdown`,
 default on), and without `safe_mode` the image confirms itself at boot. This
-combination has not been built or run on hardware.
+combination builds but has not run on hardware.
 
 ## RTC time: `zephyr_rtc`
 

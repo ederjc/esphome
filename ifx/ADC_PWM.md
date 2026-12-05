@@ -3,7 +3,8 @@
 Status: the SAR ADC on P10.1 and TCPWM PWM on P9.6 are hardware-tested on
 the kit (see [Validation](#validation)); other pins and channels are
 compile-tested only. PWM needs the Zephyr fork tag `ifx-psoc6-v4.5.0-pwm.1`
-(see [PWM](#pwm)).
+or a later tag that contains it, such as `ifx-psoc6-v4.5.0-int.1` (see
+[PWM](#pwm) and [Zephyr reference](README.md#zephyr-reference)).
 
 ## SAR ADC
 

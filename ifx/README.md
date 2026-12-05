@@ -25,6 +25,20 @@ Zephyr backend and mainline Zephyr (4.5.0 or later). The YAML platform is
 - See [BLE scanning](BLE.md) for the Zephyr BLE tracker, CYW43439 Bluetooth
   wiring, Wi-Fi coexistence fixture and hardware test procedure.
 
+## Zephyr reference
+
+All fixtures pin the annotated Zephyr fork tag `ifx-psoc6-v4.5.0-int.1`
+(`9f7b86f7419`, on `ifx/v4.5.0`). It contains the feature tags `core.1`,
+`pdm.3`, `pwm.1`, `ota.2` and `rtc.1`, and the Bluetooth board change. The
+[fork CI](../.github/workflows/ifx-ci.yml) fails if the tag moves, and
+[`integration-ci.yaml`](integration-ci.yaml) compiles MCUboot, Wi-Fi with
+the native API and OTA, the BLE tracker, PDM with sound level, the I2C
+sensors, PWM, ADC, the RTC and deep sleep in one image. The radar, pin wake
+and SCB fixtures still build separately. Use a tag, not a branch: ESPHome fetches a branch again
+only after `framework: refresh:` (one day by default). To move to a new
+integration tag, rerun the hardware gates on it and update the fixtures, the
+CI check and this section together.
+
 ## Milestones
 
 - **M0 — Infrastructure:** fork conventions, focused CI, and a native Windows build and test setup.

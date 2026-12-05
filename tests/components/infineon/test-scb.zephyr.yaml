@@ -40,7 +40,7 @@ infineon:
     source:
       type: git
       url: https://github.com/ederjc/zephyr.git
-      ref: ifx-psoc6-v4.5.0-core.1
+      ref: ifx-psoc6-v4.5.0-int.1
 
 logger:
   hardware_uart: UART0  # SCB5 through KitProg3; leave it off the loopback pins.

@@ -1,0 +1,107 @@
+---
+# Compile-only fixture: the merged CY8CKIT-062S2-AI features in one image on
+# the Zephyr integration tag. Signed with MCUboot's public development key
+# (insecure_development_key); never flash a CI build to a device that should
+# not accept arbitrary test images.
+esphome:
+  name: psoc6-integration-ci
+
+infineon:
+  variant: CY8C624A
+  board: cy8ckit_062s2_ai
+  framework:
+    source:
+      type: git
+      url: https://github.com/ederjc/zephyr.git
+      ref: ifx-psoc6-v4.5.0-int.1
+    advanced:
+      bootloader: mcuboot
+      insecure_development_key: true
+
+logger:
+  hardware_uart: UART0  # The ADC on P10.1 disables SCB1.
+
+wifi:
+  ssid: ci-ssid
+  password: ci-password
+
+api:
+
+ota:
+  - platform: esphome
+
+safe_mode:
+
+i2c:
+  id: onboard_i2c
+  scan: false
+
+zephyr_ble_tracker:
+  scan_parameters:
+    active: false
+    continuous: true
+
+microphone:
+  - platform: zephyr_dmic
+    id: stereo_mic
+    device: pdm0
+    sample_rate: 15625
+    num_channels: 2
+    bits_per_sample: 16
+
+motion:
+  - platform: bmi270
+    id: bmi270_motion
+    address: 0x68
+    aux_device: NONE
+
+binary_sensor:
+  - platform: ble_presence
+    name: Beacon present
+    mac_address: "AA:BB:CC:DD:EE:FF"
+
+output:
+  - platform: zephyr_pwm
+    id: pwm_p9_6
+    pin: P9.6
+    frequency: 1kHz
+
+sensor:
+  - platform: adc
+    pin: P10.1
+    name: ADC P10.1
+  - platform: ble_rssi
+    name: Beacon RSSI
+    mac_address: "AA:BB:CC:DD:EE:FF"
+  - platform: dps310
+    address: 0x77
+    temperature:
+      name: DPS368 Temperature
+    pressure:
+      name: DPS368 Pressure
+  - platform: bmi270
+    bmi270_id: bmi270_motion
+    name: BMI270 Temperature
+  - platform: motion
+    motion_id: bmi270_motion
+    type: acceleration_z
+    name: BMI270 Acceleration Z
+  - platform: bmm350
+    address: 0x15
+    field_strength_x:
+      name: BMM350 Field X
+  - platform: sound_level
+    microphone:
+      microphone: stereo_mic
+      channels: [0]
+    passive: false
+    rms:
+      name: Microphone RMS dBFS
+
+time:
+  - platform: zephyr_rtc
+    id: rtc_time
+
+deep_sleep:
+  id: sleeper
+  sleep_duration: 10s

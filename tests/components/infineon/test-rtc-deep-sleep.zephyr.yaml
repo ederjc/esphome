@@ -6,7 +6,7 @@ infineon:
     source:
       type: git
       url: https://github.com/ederjc/zephyr.git
-      ref: ifx-psoc6-v4.5.0-rtc.1
+      ref: ifx-psoc6-v4.5.0-int.1
 
 logger:
   early_message: true

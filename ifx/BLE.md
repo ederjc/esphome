@@ -140,8 +140,8 @@ warning. Check that the build log contains
 
 ### Zephyr board branch
 
-The working fork keeps the BT wiring in the ESPHome overlay, so the fixtures
-stay on Zephyr tag `ifx-psoc6-v4.5.0-core.1`. The same board change, for
+The working fork keeps the BT wiring in the ESPHome overlay, so the scanner
+also works with Zephyr tag `ifx-psoc6-v4.5.0-core.1`. The same board change, for
 eventual upstreaming, is on
 [`ederjc/zephyr` `feat/psoc6-cyw43439-bt`](https://github.com/ederjc/zephyr/tree/feat/psoc6-cyw43439-bt)
 (`d50334b0424`, based on `ifx/v4.5.0`). It adds the `uart2`/SCB2 HCI node, the
@@ -152,9 +152,11 @@ On that branch, the upstream `samples/bluetooth/observer` sample builds for
 `cy8ckit_062s2_ai` without an overlay and pulls in the Murata 1YN patch. The
 ESPHome overlay applied on top of it merges into the same nodes.
 
-After that branch is merged into `ifx/v4.5.0` and tagged, bump the `ref:` in
-the Infineon fixtures and documentation from `ifx-psoc6-v4.5.0-core.1` to the new
-tag, then drop `_BT_OVERLAY` and the two Kconfig lines from `cy8c624a.py`. The
+That branch is merged into `ifx/v4.5.0`
+([ederjc/zephyr#5](https://github.com/ederjc/zephyr/pull/5)) and is part of the
+integration tag `ifx-psoc6-v4.5.0-int.1` that the fixtures use; the overlay
+merges into the board's nodes there. Once no supported tag lacks the board
+change, drop `_BT_OVERLAY` and the two Kconfig lines from `cy8c624a.py`. The
 blob request must remain.
 
 ## Sizes
