@@ -307,7 +307,7 @@ def kit(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
     def get_edt(board: str, app_overlay: str = "", app_overlay_dir=None):
         if app_overlay_dir is None:
             return edt
-        return edt.final if "_default_custom" in app_overlay else edt.app
+        return edt.final if "clock-div" in app_overlay else edt.app
 
     monkeypatch.setattr(dts_lookup, "_get_edt", get_edt)
     monkeypatch.setattr(CORE, "build_path", tmp_path)

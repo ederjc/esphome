@@ -125,6 +125,13 @@ jobs:
         run: |
           yamllint tests/components/infineon/test-pwm.zephyr.yaml
           python -m esphome compile tests/components/infineon/test-pwm.zephyr.yaml
+      - name: Check PSoC 6 ADC and PWM pin ownership on the real devicetree
+        if: steps.smoke.outputs.enabled == 'true'
+        env:
+          ESPHOME_IFX_DEVICETREE_TESTS: "1"
+        run: >-
+          python -m pytest -q --no-cov
+          tests/unit_tests/components/zephyr/test_infineon_psoc6_devicetree.py
       - name: Compile BMM350 firmware
         run: python -m esphome compile "$BMM350_SMOKE_CONFIG"
       - name: Compile onboard radar SPI identification

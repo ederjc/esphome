@@ -286,18 +286,20 @@ def get_labels_changed_from_board(board: str, edt: Any) -> set[str]:
     }
 
 
-def get_app_edt() -> Any:
+def get_app_edt(pending: str = "") -> Any:
     """Return the board devicetree merged with the application overlay that code
     generation has produced so far (component fragments, `framework: overlays:
     app:`, then the output of the overlay builders that already ran), as Zephyr
     merges app.overlay: after the board, revision and shield overlays, before
-    the snippets', and with app.overlay's directory as an include root."""
+    the snippets', and with app.overlay's directory as an include root.
+
+    pending is appended to that overlay: a builder's nodes whose labels earlier
+    overlays may reference (phandles and paths resolve after parsing)."""
     zd = CORE.data[KEY_ZEPHYR]
-    return _get_edt(
-        zd[KEY_BOARD],
-        zd[KEY_OVERLAY].get("", ""),
-        CORE.relative_build_path("zephyr"),
-    )
+    overlay = zd[KEY_OVERLAY].get("", "")
+    if pending:
+        overlay = f"{overlay}\n{pending}"
+    return _get_edt(zd[KEY_BOARD], overlay, CORE.relative_build_path("zephyr"))
 
 
 def get_watchdog_node_label(board: str) -> tuple[str | None, bool]:

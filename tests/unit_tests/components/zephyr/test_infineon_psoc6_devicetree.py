@@ -1,0 +1,188 @@
+"""PSOC 6 ADC and PWM ownership checks on the real cy8ckit_062s2_ai devicetree.
+
+These run code generation with the Zephyr workspace of the PWM fixture, so they
+only run when ESPHOME_IFX_DEVICETREE_TESTS is set (the fork CI sets it after
+compiling that fixture)."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+import pytest
+import yaml
+
+FIXTURE = Path(__file__).parents[3] / "components" / "infineon" / "test-pwm.zephyr.yaml"
+
+pytestmark = pytest.mark.skipif(
+    not os.environ.get("ESPHOME_IFX_DEVICETREE_TESTS"),
+    reason="needs the Zephyr workspace; set ESPHOME_IFX_DEVICETREE_TESTS",
+)
+
+_DIVIDER_MACRO = "#define DIV(n) peri0_group0_16bit_##n\n"
+
+
+def _generate(
+    tmp_path: Path, name: str, app_overlay: str, components: dict
+) -> tuple[int, str, str]:
+    """Run code generation; return the exit code, the output and app.overlay."""
+    infineon = yaml.safe_load(FIXTURE.read_text())["infineon"]
+    if app_overlay:
+        infineon["framework"]["overlays"] = {"app": app_overlay}
+    config = {
+        "esphome": {"name": name},
+        "infineon": infineon,
+        "logger": {"hardware_uart": "UART0"},
+        **components,
+    }
+    path = tmp_path / f"{name}.yaml"
+    path.write_text(yaml.safe_dump(config, sort_keys=False))
+    result = subprocess.run(
+        [sys.executable, "-m", "esphome", "compile", "--only-generate", str(path)],
+        env={**os.environ, "ESPHOME_BUILD_PATH": str(tmp_path / "build")},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    overlay = tmp_path / "build" / name / "zephyr" / "app.overlay"
+    return (
+        result.returncode,
+        result.stdout + result.stderr,
+        overlay.read_text() if overlay.exists() else "",
+    )
+
+
+def _pwm(*pins: tuple[str, str]) -> dict:
+    return {
+        "output": [
+            {"platform": "zephyr_pwm", "id": f"pwm{i}", "pin": pin, "frequency": f}
+            for i, (pin, f) in enumerate(pins)
+        ]
+    }
+
+
+def _adc(pin: str) -> dict:
+    return {"sensor": [{"platform": "adc", "pin": pin, "name": "adc"}]}
+
+
+_APP_PWM0_0 = """
+#include <zephyr/dt-bindings/pinctrl/ifx_cat1-pinctrl.h>
+&pinctrl {
+  app_pwm: app_pwm {
+    pinmux = <DT_CAT1_PINMUX(6, 0, HSIOM_SEL_ACT_0)>;
+    drive-push-pull;
+  };
+};
+&%s { status = "okay"; };
+&%s {
+  status = "okay";
+  pinctrl-0 = <&app_pwm>;
+  pinctrl-names = "default";
+  clocks = <&peri0_group0_16bit_15>;
+};
+&peri0_group0_16bit_15 { status = "okay"; clock-div = <1>; };
+"""
+
+
+def test_a_counter_the_app_overlay_configures_is_left_to_it(tmp_path: Path) -> None:
+    code, output, overlay = _generate(
+        tmp_path,
+        "app-pwm",
+        _APP_PWM0_0 % ("tcpwm0_0", "pwm0_0"),
+        _pwm(("P9.6", "1kHz")),
+    )
+    assert code == 0, output
+    generated = overlay.split("&peri0_group0_16bit_15 {", 1)[1]
+    assert "&pwm1_1 {" in generated
+    assert "&pwm0_0 {" not in generated
+    assert "clocks = <&peri0_group0_16bit_14>;" in generated
+
+
+def test_a_counter_the_app_overlay_configures_through_a_macro_is_rejected(
+    tmp_path: Path,
+) -> None:
+    app = "#define T(n) tcpwm0_##n\n#define PWM0(n) pwm0_##n\n" + _APP_PWM0_0 % (
+        "T(0)",
+        "PWM0(0)",
+    )
+    code, output, _ = _generate(tmp_path, "app-pwm-macro", app, _pwm(("P9.6", "1kHz")))
+    assert code != 0
+    assert "needs TCPWM counter 'pwm0_0'" in output, output
+
+
+def test_counters_share_the_one_divider_a_macro_leaves(tmp_path: Path) -> None:
+    app = _DIVIDER_MACRO + "".join(
+        f'&DIV({n}) {{ status = "okay"; clock-div = <2>; }};\n' for n in range(9, 16)
+    )
+    code, output, overlay = _generate(
+        tmp_path, "one-divider", app, _pwm(("P9.6", "1kHz"), ("P10.4", "4Hz"))
+    )
+    assert code == 0, output
+    generated = overlay.split("&DIV(15)", 1)[1]
+    assert generated.count("clocks = <&peri0_group0_16bit_8>;") == 2
+    assert re.search(
+        r"&peri0_group0_16bit_8 \{\s*status = \"okay\";\s*"
+        r"clock-div = <382>;",
+        generated,
+    )
+
+
+def test_the_app_overlay_may_reference_the_generated_pinctrl(tmp_path: Path) -> None:
+    app = "/ { aliases { pwm-pin = &pwm0_0_default_custom; }; };\n"
+    code, output, _ = _generate(tmp_path, "forward-ref", app, _pwm(("P9.6", "1kHz")))
+    assert code == 0, output
+
+
+@pytest.mark.parametrize(
+    ("name", "app", "components", "error"),
+    [
+        (
+            "spi-clock",
+            """
+#include <zephyr/dt-bindings/pinctrl/ifx_cat1-pinctrl.h>
+&pinctrl {
+  radar_mosi: radar_mosi {
+    pinmux = <DT_CAT1_PINMUX(12, 0, HSIOM_SEL_ACT_8)>; drive-push-pull; };
+  radar_miso: radar_miso {
+    pinmux = <DT_CAT1_PINMUX(12, 1, HSIOM_SEL_ACT_8)>; input-enable; };
+  radar_clk: radar_clk {
+    pinmux = <DT_CAT1_PINMUX(12, 2, HSIOM_SEL_ACT_8)>; drive-push-pull; };
+};
+&scb6 {
+  compatible = "infineon,spi";
+  pinctrl-0 = <&radar_mosi &radar_miso &radar_clk>;
+  pinctrl-names = "default";
+};
+""",
+            {
+                "spi": {"interface": "scb6", "miso_pin": "P12.1", "mosi_pin": "P12.0"},
+                **_pwm(("P12.2", "1kHz")),
+            },
+            "PWM pin P12.2 is also used by 'scb6'",
+        ),
+        (
+            "uart-reenabled",
+            '&scb1 { status = "okay"; };\n',
+            _adc("P10.0"),
+            "ADC pin P10.0 is also used by 'scb1'",
+        ),
+        (
+            "adc-channel",
+            "&adc0 { channel@2 { zephyr,acquisition-time = <0>; }; };\n",
+            {**_adc("P10.2"), **_pwm(("P9.6", "1kHz"))},
+            None,
+        ),
+    ],
+)
+def test_ownership_is_checked_on_the_final_devicetree(
+    tmp_path: Path, name: str, app: str, components: dict, error: str | None
+) -> None:
+    code, output, _ = _generate(tmp_path, name, app, components)
+    if error is None:
+        assert code == 0, output
+    else:
+        assert code != 0
+        assert error in output, output
