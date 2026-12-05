@@ -187,7 +187,8 @@ The `infineon` platform now sets `HAS_POWEROFF`,
   restarts as well. `deep_sleep` installs the pin's edge interrupt first and
   then samples the pin. If the pin is already at its wake level, for example
   an active-low INT held low, it logs `Wakeup pin already active` and restarts
-  without waiting.
+  without waiting. The sample and the edge use the same logical level, which
+  accounts for the pin's `inverted` setting.
 - **Teardown.** Components shut down before a timed sleep as well, because a
   timed sleep now ends in a reset.
 - **`wakeup_pin`.** Validation accepts only P0.4 (Hibernate wakeup pin 1) and
@@ -289,7 +290,9 @@ host:
   sleep sequence: power-off with the wakeup pin armed, a restart once the
   deadline passed, and the wait that a wakeup pin can end after an alarm or
   check failure. This includes a pin already held at its wake level, which
-  is sampled after the interrupt is installed and skips the wait.
+  is sampled after the interrupt is installed and skips the wait. The fake pin
+  reads through the same level comparison as the firmware, with and without
+  `inverted: true`, idle and held.
 - `tests/components/zephyr_rtc/test_epoch.cpp` covers the 32-bit timestamp
   range, including `UINT32_MAX + 1` and 2107-01-01.
 

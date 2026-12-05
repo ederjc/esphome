@@ -44,6 +44,15 @@ template<typename Rtc> int rtc_wake_check(Rtc &rtc, time_t wake) {
   return now >= wake ? 1 : 0;
 }
 
+/// The logical level, as `digital_read()` reports it and `attach_interrupt()` takes its edges, of a wakeup pin that
+/// wakes the chip at the physical `level`.
+inline bool wakeup_pin_logical_level(bool level, bool inverted) { return level != inverted; }
+
+/// Whether a wakeup pin whose `digital_read()` returns `logical` is at the physical wake `level`.
+inline bool wakeup_pin_at_level(bool logical, bool level, bool inverted) {
+  return logical == wakeup_pin_logical_level(level, inverted);
+}
+
 /// Why rtc_wake_sleep() did not power the chip off.
 enum class RtcWakeFallback : uint8_t {
   ARM_FAILED,       ///< setting the alarm failed

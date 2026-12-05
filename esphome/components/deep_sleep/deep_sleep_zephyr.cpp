@@ -5,8 +5,8 @@
 #include "esphome/core/wake.h"
 #include <zephyr/sys/poweroff.h>
 #include <algorithm>
-#ifdef USE_DEEP_SLEEP_ZEPHYR_RTC_WAKE
 #include "rtc_wake.h"
+#ifdef USE_DEEP_SLEEP_ZEPHYR_RTC_WAKE
 #include <cerrno>
 #include <ctime>
 #include <zephyr/device.h>
@@ -136,10 +136,10 @@ void DeepSleepComponent::deep_sleep_() {
     void watch_wakeup_pin() {
 #ifdef USE_DEEP_SLEEP_ZEPHYR_WAKEUP_PIN
       // The edge is the logical one, the pin applies its own inversion
-      this->self->wakeup_pin_->attach_interrupt(wakeup_pin_isr, static_cast<void *>(nullptr),
-                                                this->level != this->self->wakeup_pin_->is_inverted()
-                                                    ? gpio::INTERRUPT_RISING_EDGE
-                                                    : gpio::INTERRUPT_FALLING_EDGE);
+      this->self->wakeup_pin_->attach_interrupt(
+          wakeup_pin_isr, static_cast<void *>(nullptr),
+          wakeup_pin_logical_level(this->level, this->self->wakeup_pin_->is_inverted()) ? gpio::INTERRUPT_RISING_EDGE
+                                                                                        : gpio::INTERRUPT_FALLING_EDGE);
 #endif
     }
     void unwatch_wakeup_pin() {
@@ -149,8 +149,9 @@ void DeepSleepComponent::deep_sleep_() {
     }
     bool wakeup_pin_active() {
 #ifdef USE_DEEP_SLEEP_ZEPHYR_WAKEUP_PIN
-      // digital_read() is logical, like the wake level
-      if (this->self->wakeup_pin_->digital_read() == this->level) {
+      // `level` is physical, digital_read() logical
+      if (wakeup_pin_at_level(this->self->wakeup_pin_->digital_read(), this->level,
+                              this->self->wakeup_pin_->is_inverted())) {
         ESP_LOGD(TAG, "Wakeup pin already active");
         return true;
       }

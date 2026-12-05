@@ -119,14 +119,18 @@ TEST(RtcWakeCheck, ReportsAReadFailure) {
   EXPECT_EQ(rtc_wake_check(rtc, 100), -EIO);
 }
 
-// Records what rtc_wake_sleep() asks of the chip; power_off() and restart() return here
+// Records what rtc_wake_sleep() asks of the chip; power_off() and restart() return here. The wakeup pin defaults to
+// `inverted: true` with a pull-up, armed to wake on low as DeepSleepComponent::wakeup_level_() arms it.
 struct FakeChip {
   std::vector<std::string> steps;
   bool locked{false};
   int report_err{0};
   uint32_t waited_ms{0};
-  bool pin_active{false};
+  bool pin_high{true};     ///< the physical pin level
+  bool inverted{true};     ///< the pin's software inversion
+  bool wake_level{false};  ///< the physical wake level
   bool watching{false};
+  bool watched_rising{false};
 
   void arm_wakeup_pin() { this->steps.emplace_back("arm pin"); }
   unsigned int lock() {
@@ -144,6 +148,7 @@ struct FakeChip {
   void watch_wakeup_pin() {
     this->steps.emplace_back("watch pin");
     this->watching = true;
+    this->watched_rising = wakeup_pin_logical_level(this->wake_level, this->inverted);
   }
   void unwatch_wakeup_pin() {
     this->steps.emplace_back("unwatch pin");
@@ -153,7 +158,9 @@ struct FakeChip {
     // Sampled only once an edge would be caught
     EXPECT_TRUE(this->watching);
     this->steps.emplace_back("sample pin");
-    return this->pin_active;
+    // As ZephyrGPIOPin::digital_read() reports it
+    const bool logical = this->pin_high != this->inverted;
+    return wakeup_pin_at_level(logical, this->wake_level, this->inverted);
   }
   void wait(uint32_t ms) {
     EXPECT_TRUE(this->watching);
@@ -210,14 +217,57 @@ TEST(RtcWakeSleep, WaitsForTheWakeupPinWhenTheCheckFails) {
   EXPECT_FALSE(chip.locked);
 }
 
-TEST(RtcWakeSleep, RestartsAtOnceWhenTheWakeupPinIsAlreadyHeld) {
+TEST(RtcWakeSleep, WaitsWhileAnInvertedWakeupPinIdlesHigh) {
+  FakeRtc rtc;
+  rtc.alarm_err = -ENOTSUP;
+  FakeChip chip;
+  rtc_wake_sleep(rtc, chip, 10'000);
+  EXPECT_EQ(chip.steps, (Steps{"arm failed", "watch pin", "sample pin", "wait", "unwatch pin", "restart"}));
+  // Logically rising: the pin's inversion turns it into the falling edge to low
+  EXPECT_TRUE(chip.watched_rising);
+}
+
+TEST(RtcWakeSleep, RestartsAtOnceWhenAnInvertedWakeupPinIsHeldLow) {
   // An active-low INT held low before the interrupt was installed has no edge left to end the wait
   FakeRtc rtc;
   rtc.alarm_err = -ENOTSUP;
   FakeChip chip;
-  chip.pin_active = true;
+  chip.pin_high = false;
   rtc_wake_sleep(rtc, chip, 10'000);
   EXPECT_EQ(chip.steps, (Steps{"arm failed", "watch pin", "sample pin", "unwatch pin", "restart"}));
+}
+
+TEST(RtcWakeSleep, SamplesANonInvertedWakeupPinAtItsHighWakeLevel) {
+  FakeRtc rtc;
+  rtc.alarm_err = -ENOTSUP;
+  FakeChip idle;
+  idle.inverted = false;
+  idle.wake_level = true;
+  idle.pin_high = false;
+  rtc_wake_sleep(rtc, idle, 10'000);
+  EXPECT_EQ(idle.steps, (Steps{"arm failed", "watch pin", "sample pin", "wait", "unwatch pin", "restart"}));
+  EXPECT_TRUE(idle.watched_rising);
+
+  FakeChip held = idle;
+  held.steps.clear();
+  held.pin_high = true;
+  rtc_wake_sleep(rtc, held, 10'000);
+  EXPECT_EQ(held.steps, (Steps{"arm failed", "watch pin", "sample pin", "unwatch pin", "restart"}));
+}
+
+TEST(WakeupPinLevel, ComparesTheLogicalReadingWithThePhysicalWakeLevel) {
+  // inverted: true, waking on low: digital_read() is true while the pin is low
+  EXPECT_TRUE(wakeup_pin_logical_level(false, true));
+  EXPECT_TRUE(wakeup_pin_at_level(true, false, true));
+  EXPECT_FALSE(wakeup_pin_at_level(false, false, true));
+  // inverted: true, waking on high (INVERT_WAKEUP while held low)
+  EXPECT_FALSE(wakeup_pin_logical_level(true, true));
+  EXPECT_TRUE(wakeup_pin_at_level(false, true, true));
+  EXPECT_FALSE(wakeup_pin_at_level(true, true, true));
+  // Not inverted: logical and physical agree
+  EXPECT_TRUE(wakeup_pin_at_level(true, true, false));
+  EXPECT_TRUE(wakeup_pin_at_level(false, false, false));
+  EXPECT_FALSE(wakeup_pin_at_level(false, true, false));
 }
 
 TEST(RtcWakeSleep, RestartsAtOnceOnceTheDeadlinePassed) {
