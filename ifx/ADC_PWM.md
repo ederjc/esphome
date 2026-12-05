@@ -291,6 +291,5 @@ fewer than 2 counts.
   | ADC, P10.1 | 50 % (1.65 V nominal) | 1.627 V |
 
   The readings are 1–3 % below nominal, which is within the RC stimulus's
-  own tolerance; this is not an accuracy characterisation. With no stimulus
-  the floating input read plausibly. The bench restored the recovery image
-  afterwards and saw three heartbeats.
+  own tolerance; this is not an accuracy characterisation. The bench
+  restored the recovery image afterwards and saw three heartbeats.
