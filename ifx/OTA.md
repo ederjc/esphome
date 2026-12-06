@@ -2,16 +2,38 @@
 
 `framework: advanced: bootloader: mcuboot` builds MCUboot in front of the
 app. Native ESPHome OTA (`ota: - platform: esphome`) then uploads signed
-images that MCUboot swaps in. **Native network OTA is not hardware-qualified.**
-With updates staged over SWD, hardware tests passed MCUboot handoff, swap and
-confirmation, signature rejection, rollback, and swap resume after reset or
-power loss ([results](https://github.com/ederjc/esphome/pull/33#issuecomment-7430924958)).
-Network OTA gates 2–5, including `espota2` transfer and app-side `flash_img`
-staging, remain blocked by
-[#38](https://github.com/ederjc/esphome/issues/38) and are tracked in
-[#42](https://github.com/ederjc/esphome/issues/42). Follow
-[hardware testing](HARDWARE_TESTING.md) and the current OTA issue before you
-program a kit.
+images that MCUboot swaps in. Network OTA was tested on the CY8CKIT-062S2-AI
+on 2026-12-06 using fresh, privately signed images built from commit `65d5ca11f`.
+Full power-loss recovery remains unverified. Results and remaining qualification
+are tracked in [#42](https://github.com/ederjc/esphome/issues/42).
+
+## Network OTA hardware status
+
+The run verified a confirmed v1-to-v2 upload, wrong Noise-key and corrupted
+transfer rejection, unconfirmed v3 rollback to confirmed v2, an interrupted
+transfer followed by a successful full upload, and swap resume after XRES and
+a switched DUT-supply interruption. The rollback upload that previously
+faulted at the MPU stack guard completed without that fault. The corrupted
+transfer was rejected with an MD5 mismatch. A separate `esphome upload` run
+using explicit `--file` and `--device` options also confirmed v2; YAML
+configuration discovery was not exercised.
+
+After each run, the approved core-smoke recovery image produced three fresh
+heartbeats. The settings region changed during testing, then was restored and
+verified byte-for-byte against the preflight snapshot. The final bench state
+was verified with the DUT off, PICO_PROBE held in reset and all relays open.
+
+The tentacle v0.7 USB data lines may back-power the DUT. The swap interruption
+test demonstrated MCUboot restarting and resuming the update, but it does not
+prove a complete cold-power reset. A supplementary network test of unsigned
+image rejection did not capture its expected explicit rejection log; the
+confirmed v2 image remained active without a swap, so that test is not claimed
+as a pass. Signature rejection was separately verified in
+[SWD-staged tests](https://github.com/ederjc/esphome/pull/33#issuecomment-7430924958).
+
+Follow [hardware testing](HARDWARE_TESTING.md) and the current OTA issue before
+you program a kit. Private test images, signing material and raw console logs
+are not published.
 
 ## Zephyr version
 
