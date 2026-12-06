@@ -2,11 +2,10 @@
 
 `framework: advanced: bootloader: mcuboot` builds MCUboot in front of the
 app. Native ESPHome OTA (`ota: - platform: esphome`) then uploads signed
-images that MCUboot swaps in. The required native network OTA hardware gates
-passed on the CY8CKIT-062S2-AI on 2026-12-06 using fresh, privately signed
-images built from commit `65d5ca11f`. Results and integration status are tracked
-in [#42](https://github.com/ederjc/esphome/issues/42); fork CI and independent
-review are still required before merging the stack-size fix.
+images that MCUboot swaps in. Network OTA was tested on the CY8CKIT-062S2-AI
+on 2026-12-06 using fresh, privately signed images built from commit `65d5ca11f`.
+Full power-loss recovery remains unverified. Results and remaining qualification
+are tracked in [#42](https://github.com/ederjc/esphome/issues/42).
 
 ## Network OTA hardware status
 
@@ -29,8 +28,8 @@ test demonstrated MCUboot restarting and resuming the update, but it does not
 prove a complete cold-power reset. A supplementary network test of unsigned
 image rejection did not capture its expected explicit rejection log; the
 confirmed v2 image remained active without a swap, so that test is not claimed
-as a pass. Signature rejection was separately verified in the SWD-staged
-tests linked above.
+as a pass. Signature rejection was separately verified in
+[SWD-staged tests](https://github.com/ederjc/esphome/pull/33#issuecomment-7430924958).
 
 Follow [hardware testing](HARDWARE_TESTING.md) and the current OTA issue before
 you program a kit. Private test images, signing material and raw console logs
