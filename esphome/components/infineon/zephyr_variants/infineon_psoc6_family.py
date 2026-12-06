@@ -35,6 +35,8 @@ USB_UART_TYPE = "cdc_acm"
 HAS_POWEROFF = True
 POWEROFF_RTC_COMPATIBLE = "infineon,rtc"
 POWEROFF_WAKEUP_PINS = (4, 12)
+# The synchronous network OTA handler overflows Zephyr's 4096-byte main-thread stack.
+MAIN_STACK_SIZE: int = 8192
 
 
 def wifi_check_board(board: str) -> None:
