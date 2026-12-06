@@ -24,6 +24,7 @@ jobs:
       INFINEON_SMOKE_CONFIG: tests/components/infineon/test.zephyr.yaml
       INFINEON_USB_CDC_CONFIG: tests/components/infineon/test-usb-cdc.zephyr.yaml
       INFINEON_USB_ECHO_CONFIG: tests/components/infineon/test-usb-cdc-echo.zephyr.yaml
+      INFINEON_DEVICE_BUILDER_CONFIG: tests/components/infineon/test-device-builder.zephyr.yaml
       BMM350_SMOKE_CONFIG: ifx/fixtures/bmm350.yaml
       ESPHOME_ZEPHYR_PREFIX: ${{ github.workspace }}/.cache/ifx-zephyr
     steps:
@@ -35,10 +36,12 @@ jobs:
         id: smoke
         shell: bash
         run: |
-          if [[ -f "$INFINEON_SMOKE_CONFIG" && -f "$INFINEON_USB_CDC_CONFIG" ]]; then
+          if [[ -f "$INFINEON_SMOKE_CONFIG" &&
+                -f "$INFINEON_USB_CDC_CONFIG" &&
+                -f "$INFINEON_DEVICE_BUILDER_CONFIG" ]]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           elif [[ -f esphome/components/infineon/__init__.py ]]; then
-            echo "::error::Missing required Infineon compile fixture: $INFINEON_SMOKE_CONFIG or $INFINEON_USB_CDC_CONFIG"
+            echo "::error::Missing a required Infineon compile fixture, including $INFINEON_DEVICE_BUILDER_CONFIG"
             exit 1
           else
             echo "::notice::Skipping compile until the Infineon platform and its fixture land."
@@ -69,6 +72,7 @@ jobs:
           if [[ -f "$INFINEON_SMOKE_CONFIG" ]]; then
             yamllint "$INFINEON_SMOKE_CONFIG"
             yamllint "$INFINEON_USB_CDC_CONFIG"
+            yamllint "$INFINEON_DEVICE_BUILDER_CONFIG"
           fi
       - name: Run Zephyr and platform unit tests
         shell: bash
@@ -113,6 +117,7 @@ jobs:
             hashFiles('esphome/components/zephyr/*.py', 'esphome/components/zephyr/requirements.txt',
                       'esphome/components/infineon/zephyr_variants/**',
                       env.INFINEON_SMOKE_CONFIG, env.INFINEON_USB_CDC_CONFIG,
+                      env.INFINEON_DEVICE_BUILDER_CONFIG,
                       env.BMM350_SMOKE_CONFIG) }}
       - name: Install Zephyr host tools
         if: steps.smoke.outputs.enabled == 'true'
@@ -137,6 +142,9 @@ jobs:
       - name: Compile Infineon firmware
         if: steps.smoke.outputs.enabled == 'true'
         run: python -m esphome compile "$INFINEON_SMOKE_CONFIG"
+      - name: Compile the PSoC 6 Device Builder starter fixture
+        if: steps.smoke.outputs.enabled == 'true'
+        run: python -m esphome compile "$INFINEON_DEVICE_BUILDER_CONFIG"
       - name: Compile PSoC 6 USB CDC logger fixture
         if: steps.smoke.outputs.enabled == 'true'
         run: |

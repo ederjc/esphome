@@ -86,3 +86,22 @@ Zephyr/platform unit tests. Once the Infineon platform is present, CI requires
 `tests/components/infineon/test.zephyr.yaml` and compiles it with the managed
 Zephyr SDK and west workspace. CI does not flash devices. Disable inherited
 upstream workflows in the fork's GitHub Actions settings; keep their files unchanged.
+
+## Device Builder
+
+The CY8CKIT-062S2-AI is listed under the **PSoC 6** board filter in the
+`ederjc/device-builder` fork. Generated configurations pin the Zephyr
+integration tag and can include Wi-Fi and the native API. They intentionally
+omit `ota:`: native OTA also requires an MCUboot layout and an owner-managed
+production signing key.
+
+The frontend is packaged separately from ESPHome. Installing this ESPHome fork
+alone does not update the dashboard UI; use a Device Builder installation that
+includes the matching frontend bundle and backend dependency from the `ederjc`
+forks.
+
+Use KitProg3/OpenOCD for initial programming as described in
+[hardware testing](HARDWARE_TESTING.md). The Device Builder's browser-based
+serial detection does not identify PSoC 6, and the Device Builder flash and OTA
+paths have not been hardware-qualified. A successful compile is not hardware
+verification.
