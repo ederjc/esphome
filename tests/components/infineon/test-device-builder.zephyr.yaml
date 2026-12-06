@@ -1,0 +1,23 @@
+# Compile-only starter config matching the Device Builder's PSoC 6 platform,
+# pinned Zephyr source, Wi-Fi and native API output. Do not flash this fixture.
+esphome:
+  name: psoc6-device-builder
+  friendly_name: PSoC 6 Device Builder
+
+infineon:
+  variant: CY8C624A
+  board: cy8ckit_062s2_ai
+  framework:
+    source:
+      type: git
+      url: https://github.com/ederjc/zephyr.git
+      ref: ifx-psoc6-v4.5.0-int.1
+
+logger:
+
+wifi:
+  ssid: device-builder-ci
+  password: build-only-placeholder
+  enable_on_boot: false
+
+api:
