@@ -15,7 +15,9 @@ transfer rejection, unconfirmed v3 rollback to confirmed v2, an interrupted
 transfer followed by a successful full upload, and swap resume after XRES and
 a switched DUT-supply interruption. The rollback upload that previously
 faulted at the MPU stack guard completed without that fault. The corrupted
-transfer was rejected with an MD5 mismatch.
+transfer was rejected with an MD5 mismatch. A separate `esphome upload` run
+using explicit `--file` and `--device` options also confirmed v2; YAML
+configuration discovery was not exercised.
 
 After each run, the approved core-smoke recovery image produced three fresh
 heartbeats. The settings region changed during testing, then was restored and
